@@ -14,9 +14,17 @@ import { api } from "@/lib/api";
 import { can, requirePermission } from "@/lib/auth";
 import { LEDGER_TYPE_LABELS, options, PAYMENT_METHOD_LABELS } from "@/lib/finance-labels";
 import type { LedgerEntryType, Settlement } from "@/lib/finance-types";
+import { type PaymentSuggestion, paymentSuggestion } from "@/lib/settlement-payment";
 import { formatDate, formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 
 export const metadata: Metadata = { title: "تسوية سائق" };
+
+const PAYMENT_HINT: Record<PaymentSuggestion["reason"], (remaining: string) => string> = {
+  REMAINING: (r) => `المتبقي من مستحقات التسوية: ${r}`,
+  BALANCE_LOWER: (r) => `المتبقي ${r}؛ المقترح بقدر رصيد السائق لصالحه فقط`,
+  NOTHING_DUE: () => "لا يوجد مبلغ متبقٍ في هذه التسوية",
+  BALANCE_NOT_IN_FAVOUR: (r) => `المتبقي ${r}، لكن رصيد السائق ليس لصالحه؛ لا يوجد مبلغ مقترح`,
+};
 
 export default async function SettlementPage({
   params,
@@ -30,7 +38,7 @@ export default async function SettlementPage({
   const canWrite = can(me, "settlements:write");
   const draft = s.status === "DRAFT";
   const reviewed = s.status === "REVIEWED";
-  const owed = Number(s.closing_balance ?? 0);
+  const payment = paymentSuggestion(s.earnings_amount, s.paid_amount, s.closing_balance);
 
   return (
     <>
@@ -261,12 +269,8 @@ export default async function SettlementPage({
                   name="amount"
                   label="المبلغ المدفوع"
                   inputMode="decimal"
-                  defaultValue={owed > 0 ? (s.closing_balance ?? undefined) : undefined}
-                  hint={
-                    owed > 0
-                      ? "المقترح: رصيد السائق بنهاية الفترة"
-                      : "رصيد السائق ليس لصالحه بنهاية الفترة؛ لا يوجد مبلغ مقترح"
-                  }
+                  defaultValue={payment.suggested ?? undefined}
+                  hint={PAYMENT_HINT[payment.reason](formatMoney(payment.remaining))}
                   required
                 />
                 <TextField name="paid_on" label="تاريخ الدفع" type="date" required />
