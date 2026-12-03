@@ -57,7 +57,7 @@ from app.services import exceptions as exception_service
 from app.services import finance_common as fc
 from app.services import revenue as revenue_service
 from app.services.exception_rules import RULE_INFO
-from app.services.odometer_reconciliation import reconcile
+from app.services.odometer_reconciliation import reconcile_stats
 
 ColumnType = Literal["text", "number", "money", "date", "datetime", "minutes", "km"]
 
@@ -432,13 +432,15 @@ RECONCILIATION_AR = {
 def gps_odometer(db: Session, f: Filters) -> ReportResult:
     settings = policies.effective_settings(db)
     shifts = [s for s in _shifts(db, f) if s.status is ShiftStatus.COMPLETED]
-    tracks = tracking.valid_tracks(db, [s.id for s in shifts])
+    tracks = tracking.track_stats(
+        db, [s.id for s in shifts], max_gap_seconds=settings.gps_gap_seconds
+    )
     rows: list[dict[str, Any]] = []
     by_status: dict[str, int] = dict.fromkeys(RECONCILIATION_AR, 0)
     for s in shifts:
         if s.started_at is None:
             continue
-        rec = reconcile(s, tracks.get(s.id, []), settings)
+        rec = reconcile_stats(s, tracks[s.id], settings)
         by_status[rec.status.value] += 1
         rows.append(
             {

@@ -7,13 +7,14 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import any_, bindparam, delete, select, text
+from sqlalchemy.dialects.postgresql import ARRAY, insert
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.errors import NotFoundError, ValidationFailed
-from app.core.geo import haversine_m
+from app.core.geo import EARTH_RADIUS_M, haversine_m
 from app.core.time import utcnow
 from app.models.driver import Driver
 from app.models.shift import OperationSession, SessionStatus, Shift, ShiftStatus
@@ -21,6 +22,7 @@ from app.models.tracking import (
     GpsPoint,
     GpsUploadBatch,
     PointQuality,
+    ShiftTrackSummary,
     TrackingEvent,
     VehicleLatestPosition,
 )
@@ -42,7 +44,13 @@ from app.schemas.tracking import (
     TrackPointOut,
 )
 from app.services import gps_quality, odometer_reconciliation, route_events, school_runs
-from app.services.track_analysis import TrackPoint, find_gaps, find_stops, recorded_distance_m
+from app.services.track_analysis import (
+    TrackPoint,
+    TrackStats,
+    find_gaps,
+    find_stops,
+    recorded_distance_m,
+)
 
 WINDOW_TOLERANCE = timedelta(minutes=2)
 EVENT_LABELS_AR = {
@@ -61,8 +69,20 @@ EVENT_LABELS_AR = {
 }
 
 
-def _own_tracked_shift(db: Session, driver: Driver, shift_id: uuid.UUID) -> Shift:
-    shift = db.get(Shift, shift_id)
+def _own_tracked_shift(
+    db: Session, driver: Driver, shift_id: uuid.UUID, *, lock: bool = False
+) -> Shift:
+    if lock:
+        # Shared lock: ending the shift (FOR UPDATE) waits for this batch and
+        # vice versa, so the stored track summary always includes it.
+        shift = db.scalar(
+            select(Shift)
+            .where(Shift.id == shift_id)
+            .with_for_update(read=True, of=Shift)
+            .execution_options(populate_existing=True)
+        )
+    else:
+        shift = db.get(Shift, shift_id)
     if shift is None or shift.driver_id != driver.id:
         raise NotFoundError("الوردية غير موجودة")
     if shift.started_at is None:
@@ -149,7 +169,7 @@ def ingest_points(db: Session, *, driver: Driver, data: PointBatchIn) -> PointBa
             replayed=True,
         )
 
-    shift = _own_tracked_shift(db, driver, data.shift_id)
+    shift = _own_tracked_shift(db, driver, data.shift_id, lock=True)
     assert shift.started_at is not None  # noqa: S101
     now = utcnow()
     window_start = shift.started_at - WINDOW_TOLERANCE
@@ -211,6 +231,9 @@ def ingest_points(db: Session, *, driver: Driver, data: PointBatchIn) -> PointBa
         inserted_ids = {r[0] for r in result}
 
     _refresh_derived(db, shift.id, [r for r in rows if r["id"] in inserted_ids])
+    if inserted_ids and shift.status is not ShiftStatus.ACTIVE:
+        # A late batch for an ended shift: keep its stored summary exact.
+        store_track_summary(db, shift.id)
 
     newest = next(
         (
@@ -559,6 +582,15 @@ def prune_old_points(db: Session, *, older_than_days: int) -> int:
     finished = select(Shift.id).where(
         Shift.status.in_([ShiftStatus.COMPLETED, ShiftStatus.CANCELLED]), Shift.ended_at < cutoff
     )
+    # Keep each shift's distance and gap figures before its raw points go.
+    for sid in db.scalars(
+        finished.where(
+            ~select(ShiftTrackSummary.shift_id)
+            .where(ShiftTrackSummary.shift_id == Shift.id)
+            .exists()
+        )
+    ).all():
+        store_track_summary(db, sid)
     db.execute(delete(VehicleLatestPosition).where(VehicleLatestPosition.shift_id.in_(finished)))
     result = db.execute(delete(GpsPoint).where(GpsPoint.shift_id.in_(finished)))
     db.commit()
@@ -587,10 +619,159 @@ def valid_tracks(db: Session, shift_ids: list[uuid.UUID]) -> dict[uuid.UUID, lis
     return tracks
 
 
+# Per shift: VALID point count, first/last time, distance over consecutive
+# points no further apart than the gap threshold, and the sum of the longer
+# gaps. Same rules as track_analysis.summarize(), computed in the database so
+# reports over thousands of shifts do not load every point (performance).
+_TRACK_STATS_SQL = text(
+    """
+    WITH p AS (
+        SELECT shift_id, recorded_at, latitude, longitude,
+               lag(recorded_at) OVER w AS prev_at,
+               lag(latitude) OVER w AS prev_lat,
+               lag(longitude) OVER w AS prev_lng
+        FROM gps_points
+        WHERE shift_id = ANY(:ids) AND quality = 'VALID'
+        WINDOW w AS (PARTITION BY shift_id ORDER BY recorded_at)
+    ), d AS (
+        SELECT *, EXTRACT(EPOCH FROM recorded_at - prev_at) AS dt FROM p
+    )
+    SELECT shift_id,
+           count(*) AS points,
+           min(recorded_at) AS first_at,
+           max(recorded_at) AS last_at,
+           COALESCE(sum(
+               CASE WHEN prev_at IS NOT NULL AND dt <= :gap THEN
+                   2 * :radius * asin(least(1.0, sqrt(
+                       power(sin((radians(latitude) - radians(prev_lat)) / 2), 2)
+                       + cos(radians(prev_lat)) * cos(radians(latitude))
+                         * power(sin(radians(longitude - prev_lng) / 2), 2)
+                   )))
+               END
+           ), 0) AS distance_m,
+           COALESCE(sum(CASE WHEN trunc(dt) > :gap THEN trunc(dt) END), 0) AS inner_gap
+    FROM d
+    GROUP BY shift_id
+    """
+).bindparams(bindparam("ids", type_=ARRAY(PG_UUID(as_uuid=True))))
+_UUID_ARRAY = ARRAY(PG_UUID(as_uuid=True))
+
+
+def _compute_track_stats(
+    db: Session, shift_ids: list[uuid.UUID], max_gap_seconds: int
+) -> dict[uuid.UUID, TrackStats]:
+    """TrackStats from the raw points (shifts without VALID points are left out)."""
+    if not shift_ids:
+        return {}
+    rows = db.execute(
+        _TRACK_STATS_SQL,
+        {"ids": list(shift_ids), "gap": max_gap_seconds, "radius": EARTH_RADIUS_M},
+    ).all()
+    return {
+        sid: TrackStats(
+            points=points,
+            distance_m=float(distance_m),
+            first_at=first_at,
+            last_at=last_at,
+            inner_gap_seconds=int(inner_gap),
+        )
+        for sid, points, first_at, last_at, distance_m, inner_gap in rows
+    }
+
+
+_EMPTY_STATS = TrackStats(
+    points=0, distance_m=0.0, first_at=None, last_at=None, inner_gap_seconds=0
+)
+
+
+def track_stats(
+    db: Session, shift_ids: list[uuid.UUID], *, max_gap_seconds: int
+) -> dict[uuid.UUID, TrackStats]:
+    """TrackStats for each shift: stored summaries first, raw points for the rest.
+
+    Shifts without VALID points get an empty summary.
+    """
+    out = dict.fromkeys(shift_ids, _EMPTY_STATS)
+    if not shift_ids:
+        return out
+    missing = set(out)
+    for sid, points, distance_m, first_at, last_at, inner_gap in db.execute(
+        select(
+            ShiftTrackSummary.shift_id,
+            ShiftTrackSummary.points,
+            ShiftTrackSummary.distance_m,
+            ShiftTrackSummary.first_at,
+            ShiftTrackSummary.last_at,
+            ShiftTrackSummary.inner_gap_seconds,
+        ).where(
+            ShiftTrackSummary.shift_id == any_(bindparam("ids", type_=_UUID_ARRAY)),
+            ShiftTrackSummary.max_gap_seconds == max_gap_seconds,
+        ),
+        {"ids": list(out)},
+    ):
+        out[sid] = TrackStats(
+            points=points,
+            distance_m=distance_m,
+            first_at=first_at,
+            last_at=last_at,
+            inner_gap_seconds=inner_gap,
+        )
+        missing.discard(sid)
+    out.update(_compute_track_stats(db, list(missing), max_gap_seconds))
+    return out
+
+
+def store_track_summary(db: Session, shift_id: uuid.UUID) -> None:
+    """(Re)write the stored summary of a shift that is no longer active.
+
+    Called when a shift ends and when a late batch adds points to an ended
+    shift; the caller commits. The shift row is locked by both callers, so a
+    batch and the end of its shift cannot interleave.
+    """
+    gap = get_settings().gps_gap_seconds
+    st = _compute_track_stats(db, [shift_id], gap).get(shift_id, _EMPTY_STATS)
+    values = {
+        "max_gap_seconds": gap,
+        "points": st.points,
+        "distance_m": st.distance_m,
+        "first_at": st.first_at,
+        "last_at": st.last_at,
+        "inner_gap_seconds": st.inner_gap_seconds,
+        "computed_at": utcnow(),
+    }
+    db.execute(
+        insert(ShiftTrackSummary)
+        .values(shift_id=shift_id, **values)
+        .on_conflict_do_update(index_elements=["shift_id"], set_=values)
+    )
+
+
+def refresh_track_summaries(db: Session, *, batch_size: int = 200) -> int:
+    """Store summaries for ended shifts that have none yet (CLI backfill)."""
+    done = 0
+    while True:
+        ids = list(
+            db.scalars(
+                select(Shift.id)
+                .where(
+                    Shift.status.in_([ShiftStatus.COMPLETED, ShiftStatus.CANCELLED]),
+                    Shift.started_at.is_not(None),
+                    ~select(ShiftTrackSummary.shift_id)
+                    .where(ShiftTrackSummary.shift_id == Shift.id)
+                    .exists(),
+                )
+                .limit(batch_size)
+            )
+        )
+        if not ids:
+            return done
+        for sid in ids:
+            store_track_summary(db, sid)
+        db.commit()
+        done += len(ids)
+
+
 def gps_distance_km(db: Session, shift_ids: list[uuid.UUID]) -> dict[uuid.UUID, float]:
     """Distance from consecutive VALID points per shift (gaps are not bridged)."""
-    settings = get_settings()
-    return {
-        sid: recorded_distance_m(track, max_gap_seconds=settings.gps_gap_seconds) / 1000
-        for sid, track in valid_tracks(db, shift_ids).items()
-    }
+    stats = track_stats(db, shift_ids, max_gap_seconds=get_settings().gps_gap_seconds)
+    return {sid: st.distance_m / 1000 for sid, st in stats.items()}

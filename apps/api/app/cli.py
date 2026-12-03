@@ -22,7 +22,7 @@ from app.services.exceptions import redact_old_evidence, run_detection
 from app.services.idempotency import prune
 from app.services.notifications import generate as generate_notifications
 from app.services.trackers import ingest as tracker_ingest
-from app.services.tracking import prune_old_points
+from app.services.tracking import prune_old_points, refresh_track_summaries
 from app.services.users import bootstrap_super_admin
 
 Seeder = Callable[[Session], int]
@@ -87,6 +87,13 @@ def cmd_prune_gps(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_refresh_track_summaries(_: argparse.Namespace) -> int:
+    with SessionLocal() as db:
+        done = refresh_track_summaries(db)
+    print(f"track summaries stored: {done}")
+    return 0
+
+
 def cmd_prune_idempotency(_: argparse.Namespace) -> int:
     with SessionLocal() as db:
         print(f"Deleted {prune(db)} expired idempotency records.")
@@ -131,6 +138,10 @@ def build_parser() -> argparse.ArgumentParser:
     prune = sub.add_parser("prune-gps", help="Delete raw GPS points past the retention period")
     prune.add_argument("--older-than-days", type=int, default=None)
     prune.set_defaults(func=cmd_prune_gps)
+    sub.add_parser(
+        "refresh-track-summaries",
+        help="Store GPS distance/gap summaries for ended shifts that have none",
+    ).set_defaults(func=cmd_refresh_track_summaries)
     sub.add_parser("prune-idempotency", help="Delete expired idempotency records").set_defaults(
         func=cmd_prune_idempotency
     )
