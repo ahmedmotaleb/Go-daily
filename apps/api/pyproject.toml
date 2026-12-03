@@ -51,9 +51,10 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106", "PLR0915", "PLC0415"]
+"perf/**" = ["S101", "S105", "S311", "PLR0912", "PLR0915", "PLW0603", "PLW2901"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app"]
+known-first-party = ["app", "perf"]
 known-third-party = ["alembic"]
 
 [tool.mypy]
