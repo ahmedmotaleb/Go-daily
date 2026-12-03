@@ -313,7 +313,9 @@ def _finalized_overlap(
 
 
 def create_draft(db: Session, *, actor: User, data: SettlementCreate) -> DriverSettlement:
-    if db.get(Driver, data.driver_id) is None:
+    # Locking the driver serialises drafts per driver, so two requests at once
+    # cannot both pass the open-draft check below and create overlapping drafts.
+    if db.scalar(select(Driver.id).where(Driver.id == data.driver_id).with_for_update()) is None:
         raise field_error("driver_id", "السائق غير موجود")
     if _finalized_overlap(db, data.driver_id, data.period_start, data.period_end):
         raise field_error(
