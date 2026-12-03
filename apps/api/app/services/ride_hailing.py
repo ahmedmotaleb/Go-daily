@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import Select, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, raiseload, selectinload
 
 from app.core.errors import NotFoundError, field_error
 from app.core.time import local_day_bounds_utc, to_local_date, utcnow
@@ -485,6 +485,8 @@ def _activity(
     end = local_day_bounds_utc(date_to)[1]
     stmt = (
         select(OperationSession, Shift)
+        # Callers read plain columns plus the shift's driver and vehicle.
+        .options(raiseload("*"), joinedload(Shift.driver), joinedload(Shift.vehicle))
         .join(Shift, Shift.id == OperationSession.shift_id)
         .join(OperationType, OperationType.id == OperationSession.operation_type_id)
         .where(
@@ -640,9 +642,11 @@ def reconciliation(
     return rows, uncovered
 
 
-def uncovered_days(db: Session, *, date_from: date, date_to: date) -> dict[uuid.UUID, int]:
+def uncovered_days(
+    db: Session, *, date_from: date, date_to: date, vehicle_id: uuid.UUID | None = None
+) -> dict[uuid.UUID, int]:
     """Per vehicle: ride-hailing work days with no live statement covering them."""
-    days, _ = _activity(db, date_from, date_to, None, None)
+    days, _ = _activity(db, date_from, date_to, None, vehicle_id)
     statements = db.execute(
         select(
             RideHailingStatement.driver_id,
@@ -656,11 +660,11 @@ def uncovered_days(db: Session, *, date_from: date, date_to: date) -> dict[uuid.
         )
     ).all()
     out: dict[uuid.UUID, int] = defaultdict(int)
-    for driver_id, vehicle_id, day in days:
+    for day_driver, day_vehicle, day in days:
         covered = any(
-            d == driver_id and v == vehicle_id and start <= day <= end
+            d == day_driver and v == day_vehicle and start <= day <= end
             for d, v, start, end in statements
         )
         if not covered:
-            out[vehicle_id] += 1
+            out[day_vehicle] += 1
     return dict(out)

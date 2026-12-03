@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, true
 from sqlalchemy.orm import Session
 
 from app.core.time import local_day_bounds_utc, to_local_date, utcnow
@@ -31,9 +31,11 @@ from app.models.finance import (
     DriverLedgerEntry,
     DriverSettlement,
     Expense,
+    ExpenseCategory,
     ExpenseGroup,
     FuelCategory,
     FuelTransaction,
+    FuelType,
     LedgerEntryType,
     RecordStatus,
     RevenueEntry,
@@ -51,6 +53,21 @@ ZERO = Decimal("0")
 UNTYPED = "__none__"
 
 
+@dataclass(frozen=True)
+class _ShiftRow:
+    id: uuid.UUID
+    vehicle_id: uuid.UUID
+    started_at: datetime | None
+    start_odometer_km: int | None
+    end_odometer_km: int | None
+
+    @property
+    def odometer_distance_km(self) -> int | None:
+        if self.start_odometer_km is None or self.end_odometer_km is None:
+            return None
+        return self.end_odometer_km - self.start_odometer_km
+
+
 @dataclass
 class _VehicleAcc:
     gross: Decimal = ZERO
@@ -65,7 +82,7 @@ class _VehicleAcc:
     maintenance: Decimal = ZERO
     other_expenses: Decimal = ZERO
     driver_cost: Decimal = ZERO
-    shifts: list[Shift] = field(default_factory=list)
+    shifts: list[_ShiftRow] = field(default_factory=list)
     minutes_by_type: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     # U22: the same split by route, and completed loops.
     minutes_by_route: dict[str, int] = field(default_factory=lambda: defaultdict(int))
@@ -73,6 +90,11 @@ class _VehicleAcc:
     loops: int = 0
     pending: int = 0
     drivers_uncovered: set[uuid.UUID] = field(default_factory=set)
+
+
+def _for_vehicle(column: Any, vehicle_id: uuid.UUID | None) -> Any:
+    """Filter on one vehicle, or no filter (true()) for the whole fleet."""
+    return column == vehicle_id if vehicle_id else true()
 
 
 def _minutes(start: Any, end: Any) -> int:
@@ -131,11 +153,22 @@ class _Range:
 type _Acc = dict[uuid.UUID, _VehicleAcc]
 
 
-def _add_revenue(db: Session, r: _Range, acc: _Acc) -> None:
+def _add_revenue(db: Session, r: _Range, acc: _Acc, vehicle_id: uuid.UUID | None) -> None:
     """Approved revenue, spread over service periods by days."""
-    rows = db.scalars(
-        select(RevenueEntry).where(
+    # Plain columns: a year of entries loads without building ORM objects.
+    rows = db.execute(
+        select(
+            RevenueEntry.vehicle_id,
+            RevenueEntry.period_start,
+            RevenueEntry.period_end,
+            RevenueEntry.occurred_on,
+            RevenueEntry.amount,
+            RevenueEntry.fees_withheld,
+            RevenueEntry.operation_type_id,
+            RevenueEntry.session_id,
+        ).where(
             RevenueEntry.status == RecordStatus.APPROVED,
+            _for_vehicle(RevenueEntry.vehicle_id, vehicle_id),
             func.coalesce(RevenueEntry.period_end, RevenueEntry.occurred_on) >= r.date_from,
             func.coalesce(RevenueEntry.period_start, RevenueEntry.occurred_on) <= r.date_to,
         )
@@ -171,18 +204,26 @@ def _add_revenue(db: Session, r: _Range, acc: _Acc) -> None:
         a.revenue_by_route[str(route) if route else UNTYPED] += e.amount * share
 
 
-def _add_costs(db: Session, r: _Range, acc: _Acc) -> None:
+def _add_costs(db: Session, r: _Range, acc: _Acc, vehicle_id: uuid.UUID | None) -> None:
     """Approved fuel/consumables, maintenance records and general expenses."""
-    for tx in db.scalars(
-        select(FuelTransaction).where(
+    for tx in db.execute(
+        select(
+            FuelTransaction.vehicle_id,
+            FuelTransaction.total_amount,
+            FuelType.code,
+            FuelType.category,
+        )
+        .join(FuelType, FuelType.id == FuelTransaction.fuel_type_id)
+        .where(
             FuelTransaction.status == RecordStatus.APPROVED,
+            _for_vehicle(FuelTransaction.vehicle_id, vehicle_id),
             FuelTransaction.occurred_at >= r.start_utc,
             FuelTransaction.occurred_at < r.end_utc,
         )
     ).all():
         a = acc[tx.vehicle_id]
-        a.fuel_by_type[tx.fuel_type.code] += tx.total_amount
-        if tx.fuel_type.category is FuelCategory.FUEL:
+        a.fuel_by_type[tx.code] += tx.total_amount
+        if tx.category is FuelCategory.FUEL:
             a.fuel += tx.total_amount
             a.fuel_records += 1
         else:
@@ -190,6 +231,7 @@ def _add_costs(db: Session, r: _Range, acc: _Acc) -> None:
     for record in db.scalars(
         select(MaintenanceRecord).where(
             MaintenanceRecord.status == RecordStatus.APPROVED,
+            _for_vehicle(MaintenanceRecord.vehicle_id, vehicle_id),
             MaintenanceRecord.performed_on >= r.date_from,
             MaintenanceRecord.performed_on <= r.date_to,
         )
@@ -201,16 +243,19 @@ def _add_costs(db: Session, r: _Range, acc: _Acc) -> None:
         MaintenanceRecord.status == RecordStatus.APPROVED,
         MaintenanceRecord.closeout_expense_id.is_not(None),
     )
-    for ex in db.scalars(
-        select(Expense).where(
+    for ex in db.execute(
+        select(Expense.vehicle_id, Expense.amount, ExpenseCategory.pnl_group)
+        .join(ExpenseCategory, ExpenseCategory.id == Expense.category_id)
+        .where(
             Expense.id.not_in(covered),
             Expense.status == RecordStatus.APPROVED,
+            _for_vehicle(Expense.vehicle_id, vehicle_id),
             Expense.occurred_at >= r.start_utc,
             Expense.occurred_at < r.end_utc,
         )
     ).all():
         a = acc[ex.vehicle_id]
-        group = ex.category.pnl_group
+        group = ex.pnl_group
         a.expenses_by_group[group.value] += ex.amount
         if group is ExpenseGroup.MAINTENANCE:
             a.maintenance += ex.amount
@@ -218,15 +263,29 @@ def _add_costs(db: Session, r: _Range, acc: _Acc) -> None:
             a.other_expenses += ex.amount
 
 
-def _add_activity(db: Session, r: _Range, acc: _Acc) -> dict[uuid.UUID, float]:
+def _add_activity(
+    db: Session, r: _Range, acc: _Acc, vehicle_id: uuid.UUID | None
+) -> dict[uuid.UUID, float]:
     """Completed shifts and session minutes per operation type; returns GPS km."""
-    shifts = db.scalars(
-        select(Shift).where(
-            Shift.status == ShiftStatus.COMPLETED,
-            Shift.started_at >= r.start_utc,
-            Shift.started_at < r.end_utc,
-        )
-    ).all()
+    # Only a few columns are read; plain rows keep a year of shifts cheap
+    # to load (performance).
+    shifts = [
+        _ShiftRow(*row)
+        for row in db.execute(
+            select(
+                Shift.id,
+                Shift.vehicle_id,
+                Shift.started_at,
+                Shift.start_odometer_km,
+                Shift.end_odometer_km,
+            ).where(
+                Shift.status == ShiftStatus.COMPLETED,
+                _for_vehicle(Shift.vehicle_id, vehicle_id),
+                Shift.started_at >= r.start_utc,
+                Shift.started_at < r.end_utc,
+            )
+        ).all()
+    ]
     for s in shifts:
         acc[s.vehicle_id].shifts.append(s)
     for vehicle, type_id, route_id, started, ended in db.execute(
@@ -240,6 +299,7 @@ def _add_activity(db: Session, r: _Range, acc: _Acc) -> dict[uuid.UUID, float]:
         .join(Shift, Shift.id == OperationSession.shift_id)
         .where(
             Shift.status == ShiftStatus.COMPLETED,
+            _for_vehicle(Shift.vehicle_id, vehicle_id),
             Shift.started_at >= r.start_utc,
             Shift.started_at < r.end_utc,
             OperationSession.status != SessionStatus.CANCELLED,
@@ -318,12 +378,13 @@ def _add_driver_cost(db: Session, r: _Range, acc: _Acc) -> Decimal:
     return unallocated
 
 
-def _add_pending(db: Session, r: _Range, acc: _Acc) -> None:
+def _add_pending(db: Session, r: _Range, acc: _Acc, vehicle_id: uuid.UUID | None) -> None:
     """Count records waiting for review (they are excluded from the figures)."""
     queries = (
         select(FuelTransaction.vehicle_id, func.count())
         .where(
             FuelTransaction.status == RecordStatus.SUBMITTED,
+            _for_vehicle(FuelTransaction.vehicle_id, vehicle_id),
             FuelTransaction.occurred_at >= r.start_utc,
             FuelTransaction.occurred_at < r.end_utc,
         )
@@ -331,6 +392,7 @@ def _add_pending(db: Session, r: _Range, acc: _Acc) -> None:
         select(Expense.vehicle_id, func.count())
         .where(
             Expense.status == RecordStatus.SUBMITTED,
+            _for_vehicle(Expense.vehicle_id, vehicle_id),
             Expense.occurred_at >= r.start_utc,
             Expense.occurred_at < r.end_utc,
         )
@@ -338,6 +400,7 @@ def _add_pending(db: Session, r: _Range, acc: _Acc) -> None:
         select(RevenueEntry.vehicle_id, func.count())
         .where(
             RevenueEntry.status == RecordStatus.SUBMITTED,
+            _for_vehicle(RevenueEntry.vehicle_id, vehicle_id),
             RevenueEntry.occurred_on >= r.date_from,
             RevenueEntry.occurred_on <= r.date_to,
         )
@@ -345,6 +408,7 @@ def _add_pending(db: Session, r: _Range, acc: _Acc) -> None:
         select(MaintenanceRecord.vehicle_id, func.count())
         .where(
             MaintenanceRecord.status == RecordStatus.SUBMITTED,
+            _for_vehicle(MaintenanceRecord.vehicle_id, vehicle_id),
             MaintenanceRecord.performed_on >= r.date_from,
             MaintenanceRecord.performed_on <= r.date_to,
         )
@@ -352,6 +416,7 @@ def _add_pending(db: Session, r: _Range, acc: _Acc) -> None:
         select(RideHailingStatement.vehicle_id, func.count())
         .where(
             RideHailingStatement.status == RecordStatus.SUBMITTED,
+            _for_vehicle(RideHailingStatement.vehicle_id, vehicle_id),
             RideHailingStatement.period_end >= r.date_from,
             RideHailingStatement.period_start <= r.date_to,
         )
@@ -384,12 +449,16 @@ def compute(
     route_names = {
         str(i): n for i, n in db.execute(select(RouteDefinition.id, RouteDefinition.name))
     }
-    _add_revenue(db, r, acc)
-    _add_costs(db, r, acc)
-    gps = _add_activity(db, r, acc)
+    # One vehicle (the series view) reads only its own records. Driver cost
+    # stays fleet-wide: a driver's earnings are split over every vehicle driven.
+    _add_revenue(db, r, acc, vehicle_id)
+    _add_costs(db, r, acc, vehicle_id)
+    gps = _add_activity(db, r, acc, vehicle_id)
     unallocated = _add_driver_cost(db, r, acc)
-    _add_pending(db, r, acc)
-    unstated = ride_hailing.uncovered_days(db, date_from=date_from, date_to=date_to)
+    _add_pending(db, r, acc, vehicle_id)
+    unstated = ride_hailing.uncovered_days(
+        db, date_from=date_from, date_to=date_to, vehicle_id=vehicle_id
+    )
 
     stmt = select(Vehicle).order_by(Vehicle.internal_code)
     if vehicle_id:
