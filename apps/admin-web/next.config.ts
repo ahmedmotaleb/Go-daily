@@ -19,6 +19,10 @@ const nextConfig: NextConfig = {
   experimental: {
     // Receipt and invoice uploads (the API caps files at 10 MB).
     serverActions: { bodySizeLimit: "11mb" },
+    // Reopening a page visited in the last 30 s shows it at once instead of a
+    // loading skeleton. Saving anything (server actions revalidate) and logging
+    // in or out (cookie changes) clear this cache; a full reload is always fresh.
+    staleTimes: { dynamic: 30 },
   },
   reactStrictMode: true,
   turbopack: {
