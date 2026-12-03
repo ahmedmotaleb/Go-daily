@@ -170,7 +170,7 @@ EXC_STATUS_AR = {
     "DISMISSED": "مستبعدة",
 }
 EXC_LABEL_AR = {"REVIEW_REQUIRED": "مراجعة مطلوبة", "UNUSUAL": "حالة غير معتادة"}
-SEVERITY_AR = {"HIGH": "عالية", "MEDIUM": "متوسطة", "LOW": "منخفضة"}
+SEVERITY_AR = {"HIGH": "عالية", "MEDIUM": "متوسطة", "LOW": "منخفضة", "INFO": "للعلم"}
 
 
 def _minutes(a: datetime | None, b: datetime | None) -> int | None:
