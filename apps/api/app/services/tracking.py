@@ -582,13 +582,11 @@ def prune_old_points(db: Session, *, older_than_days: int) -> int:
     finished = select(Shift.id).where(
         Shift.status.in_([ShiftStatus.COMPLETED, ShiftStatus.CANCELLED]), Shift.ended_at < cutoff
     )
-    # Keep each shift's distance and gap figures before its raw points go.
+    # Keep each shift's distance and gap figures before its raw points go. A
+    # summary stored under another gap threshold is ignored when read, so it
+    # is rewritten too while the points still exist.
     for sid in db.scalars(
-        finished.where(
-            ~select(ShiftTrackSummary.shift_id)
-            .where(ShiftTrackSummary.shift_id == Shift.id)
-            .exists()
-        )
+        finished.where(_summary_due(get_settings().gps_gap_seconds)).with_for_update(of=Shift)
     ).all():
         store_track_summary(db, sid)
     db.execute(delete(VehicleLatestPosition).where(VehicleLatestPosition.shift_id.in_(finished)))
@@ -746,21 +744,48 @@ def store_track_summary(db: Session, shift_id: uuid.UUID) -> None:
     )
 
 
+def _summary_due(max_gap_seconds: int) -> Any:
+    """Shift whose stored summary is missing, or was computed with another gap
+    threshold (track_stats() ignores such a row) while its points still exist.
+
+    A row whose raw points are already pruned is never rewritten: computing it
+    again from no points would replace real figures with zeros.
+    """
+    current = (
+        select(ShiftTrackSummary.shift_id)
+        .where(
+            ShiftTrackSummary.shift_id == Shift.id,
+            ShiftTrackSummary.max_gap_seconds == max_gap_seconds,
+        )
+        .exists()
+    )
+    any_row = select(ShiftTrackSummary.shift_id).where(ShiftTrackSummary.shift_id == Shift.id)
+    has_points = select(GpsPoint.id).where(GpsPoint.shift_id == Shift.id).exists()
+    return ~current & (~any_row.exists() | has_points)
+
+
 def refresh_track_summaries(db: Session, *, batch_size: int = 200) -> int:
-    """Store summaries for ended shifts that have none yet (CLI backfill)."""
+    """Store summaries for ended shifts that have none yet (CLI backfill).
+
+    Also rewrites summaries stored under another GPS_GAP_SECONDS, as long as
+    the shift's raw points still exist; once they are pruned the old row is
+    kept, since rewriting it from nothing would lose the figures.
+    """
+    gap = get_settings().gps_gap_seconds
     done = 0
     while True:
+        # FOR UPDATE conflicts with the shared lock a GPS batch takes on its
+        # shift, so a late batch cannot land between computing and storing.
         ids = list(
             db.scalars(
                 select(Shift.id)
                 .where(
                     Shift.status.in_([ShiftStatus.COMPLETED, ShiftStatus.CANCELLED]),
                     Shift.started_at.is_not(None),
-                    ~select(ShiftTrackSummary.shift_id)
-                    .where(ShiftTrackSummary.shift_id == Shift.id)
-                    .exists(),
+                    _summary_due(gap),
                 )
                 .limit(batch_size)
+                .with_for_update(of=Shift)
             )
         )
         if not ids:

@@ -13,7 +13,7 @@ from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -151,3 +151,62 @@ def test_backfill_stores_missing_summaries(db: Session) -> None:
     assert db.get(ShiftTrackSummary, shift.id) is not None
     # Nothing left to do on a second run.
     assert tracking.refresh_track_summaries(db) == 0
+
+
+def _mark_stale(db: Session, shift_id: uuid.UUID) -> None:
+    """Pretend the stored row was computed under another GPS_GAP_SECONDS."""
+    row = db.get(ShiftTrackSummary, shift_id)
+    assert row is not None
+    row.max_gap_seconds = get_settings().gps_gap_seconds + 1
+    row.distance_m = 123.0
+    db.commit()
+
+
+def test_backfill_rewrites_a_summary_stored_under_another_gap(db: Session) -> None:
+    shift = make_completed_shift(
+        db, make_driver(db), make_vehicle(db), day=local_today() - timedelta(days=3)
+    )
+    _insert_points(db, shift, 30, seed=13)
+    gap = get_settings().gps_gap_seconds
+    expected = tracking.track_stats(db, [shift.id], max_gap_seconds=gap)[shift.id]
+    tracking.store_track_summary(db, shift.id)
+    _mark_stale(db, shift.id)
+
+    assert tracking.refresh_track_summaries(db) >= 1
+    db.expire_all()
+    row = db.get(ShiftTrackSummary, shift.id)
+    assert row is not None and row.max_gap_seconds == gap
+    assert row.distance_m == pytest.approx(expected.distance_m)
+    assert tracking.refresh_track_summaries(db) == 0
+
+
+def test_pruning_rewrites_a_stale_summary_before_deleting_points(db: Session) -> None:
+    shift = make_completed_shift(
+        db, make_driver(db), make_vehicle(db), day=local_today() - timedelta(days=400)
+    )
+    _insert_points(db, shift, 40, seed=17)
+    before = tracking.gps_distance_km(db, [shift.id])[shift.id]
+    tracking.store_track_summary(db, shift.id)
+    _mark_stale(db, shift.id)
+
+    assert tracking.prune_old_points(db, older_than_days=180) > 0
+    db.expire_all()
+    # Read with the current threshold: the figures survived the pruning.
+    assert tracking.gps_distance_km(db, [shift.id])[shift.id] == pytest.approx(before)
+
+
+def test_a_stale_summary_without_points_is_never_overwritten_with_zeros(db: Session) -> None:
+    shift = make_completed_shift(
+        db, make_driver(db), make_vehicle(db), day=local_today() - timedelta(days=3)
+    )
+    _insert_points(db, shift, 20, seed=19)
+    tracking.store_track_summary(db, shift.id)
+    _mark_stale(db, shift.id)
+    db.execute(delete(GpsPoint).where(GpsPoint.shift_id == shift.id))
+    db.commit()
+
+    tracking.refresh_track_summaries(db)
+    tracking.prune_old_points(db, older_than_days=1)
+    db.expire_all()
+    row = db.get(ShiftTrackSummary, shift.id)
+    assert row is not None and row.distance_m == 123.0
