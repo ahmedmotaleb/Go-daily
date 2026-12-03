@@ -106,7 +106,7 @@ Run these from the server's scheduler (cron, systemd timer or the hosting platfo
 | `python -m app.cli generate-notifications` | hourly, after `detect-exceptions` | Creates in-app notifications from the current state and clears those whose cause is gone. Exit code 1 if a generator failed. |
 | `python -m app.cli prune-gps` | daily | Deletes raw GPS points of finished shifts older than `GPS_RETENTION_DAYS`, and removes coordinates from closed review cases older than that. |
 | `python -m app.cli prune-idempotency` | daily | Deletes expired idempotency records. |
-| `python -m app.cli refresh-track-summaries` | once after upgrading to migration 0037 (safe to repeat) | Stores the GPS distance and gap summary of every ended shift that has none, so reports and profitability stop reading raw points. |
+| `python -m app.cli refresh-track-summaries` | once after upgrading to migration 0037, and again after changing `GPS_GAP_SECONDS` (safe to repeat) | Stores the GPS distance and gap summary of every ended shift that has none (or has one computed under another `GPS_GAP_SECONDS`), so reports and profitability stop reading raw points. |
 
 With Docker: `docker compose run --rm api python -m app.cli detect-exceptions`.
 
