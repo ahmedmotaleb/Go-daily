@@ -309,25 +309,6 @@ def _collections_now(db: Session, closeouts: list[ShiftCloseout]) -> dict[uuid.U
     return out
 
 
-def _settled(db: Session, driver_id: uuid.UUID, day: date) -> bool:
-    """Is this day inside a finalized or paid settlement of the driver?"""
-    from app.models.finance import POSTED_SETTLEMENTS, DriverSettlement  # noqa: PLC0415
-
-    return (
-        db.scalar(
-            select(DriverSettlement.id)
-            .where(
-                DriverSettlement.driver_id == driver_id,
-                DriverSettlement.status.in_(POSTED_SETTLEMENTS),
-                DriverSettlement.period_start <= day,
-                DriverSettlement.period_end >= day,
-            )
-            .limit(1)
-        )
-        is not None
-    )
-
-
 def _other_custody(db: Session, driver_ids: set[uuid.UUID]) -> dict[uuid.UUID, Decimal]:
     """Live cash-in-hand entries from receipts that are not a close-out's own revenue.
 
@@ -864,7 +845,7 @@ def void_closeout(
         raise ConflictError(
             "ألغِ التحصيلات المسجلة على هذا التقفيل أولًا", code="closeout_has_collections"
         )
-    if _settled(db, closeout.driver_id, closeout.service_date):
+    if driver_ledger.in_settled_period(db, closeout.driver_id, closeout.service_date):
         raise ConflictError(
             "هذا اليوم داخل تسوية معتمدة للسائق؛ ألغِ التسوية أولًا ثم ألغِ التقفيل",
             code="period_settled",

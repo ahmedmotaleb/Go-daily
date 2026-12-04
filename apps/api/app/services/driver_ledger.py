@@ -23,13 +23,17 @@ from app.models.driver import Driver
 from app.models.finance import (
     CREDIT_TYPES,
     DEBIT_TYPES,
+    POSTED_SETTLEMENTS,
     DriverLedgerEntry,
+    DriverSettlement,
     LedgerEntryType,
     LedgerSource,
 )
+from app.models.fleet import Vehicle
 from app.models.user import AuthSession, User
 from app.schemas.finance import LedgerEntryIn
 from app.services import audit, reauth
+from app.services import finance_common as fc
 
 ZERO = Decimal("0")
 
@@ -150,6 +154,42 @@ MANUAL_TYPES = frozenset(
 )
 
 
+def in_settled_period(db: Session, driver_id: uuid.UUID, day: date) -> bool:
+    """Is this day inside a finalized or paid settlement of the driver?"""
+    return (
+        db.scalar(
+            select(DriverSettlement.id)
+            .where(
+                DriverSettlement.driver_id == driver_id,
+                DriverSettlement.status.in_(POSTED_SETTLEMENTS),
+                DriverSettlement.period_start <= day,
+                DriverSettlement.period_end >= day,
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def lock_driver(db: Session, driver_id: uuid.UUID) -> bool:
+    """Lock the driver row (id-only select: `Driver.user` is eager-joined). False if missing."""
+    return db.scalar(select(Driver.id).where(Driver.id == driver_id).with_for_update()) is not None
+
+
+def _ensure_open_period(db: Session, driver_id: uuid.UUID, day: date) -> None:
+    """A finalized settlement froze its period's balances (security audit 2, S2-1).
+
+    A hand-made entry dated inside it, or the void of one, would silently
+    change a statement the driver was already settled and paid on.
+    """
+    if in_settled_period(db, driver_id, day):
+        raise ConflictError(
+            "هذا التاريخ داخل تسوية معتمدة للسائق؛ "
+            "سجّل القيد بتاريخ بعد التسوية أو ألغِ التسوية أولًا",
+            code="period_settled",
+        )
+
+
 def create_manual(
     db: Session,
     *,
@@ -164,10 +204,16 @@ def create_manual(
             "هذا النوع يُسجل من مساره الخاص فقط (التسويات، التحصيل النقدي، أو اعتماد المصروفات)",
             code="ledger_type_not_manual",
         )
-    if db.get(Driver, driver_id) is None:
+    fc.check_day(data.occurred_on, "occurred_on")
+    # The driver row is locked so a settlement finalized at the same moment
+    # cannot slip past the open-period check (finalize locks it too).
+    if not lock_driver(db, driver_id):
         raise NotFoundError("السائق غير موجود")
+    if data.vehicle_id is not None and db.get(Vehicle, data.vehicle_id) is None:
+        raise NotFoundError("المركبة غير موجودة")
     if session is not None:
         reauth.require_for_amount(session, data.amount)
+    _ensure_open_period(db, driver_id, data.occurred_on)
     entry = post(
         db,
         driver_id=driver_id,
@@ -203,6 +249,8 @@ def void_manual(
         )
     if session is not None:
         reauth.require_for_amount(session, entry.amount)
+    lock_driver(db, entry.driver_id)
+    _ensure_open_period(db, entry.driver_id, entry.occurred_on)
     _void(db, entry, actor, reason)
     db.commit()
     return entry

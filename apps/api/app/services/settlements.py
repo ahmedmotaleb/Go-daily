@@ -397,6 +397,9 @@ def finalize(db: Session, *, actor: User, settlement_id: uuid.UUID) -> DriverSet
     settlement = get(db, settlement_id, lock=True)
     if settlement.status is not SettlementStatus.REVIEWED:
         raise ConflictError("راجع التسوية قبل اعتمادها", code="invalid_state")
+    # Manual ledger entries lock the driver before their open-period check, so
+    # none can land inside this period while it is being finalized.
+    driver_ledger.lock_driver(db, settlement.driver_id)
     if get_settings().settlement_require_separate_finalizer and (
         settlement.reviewed_by_id == actor.id
     ):
