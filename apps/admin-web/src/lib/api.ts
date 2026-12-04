@@ -2,6 +2,7 @@ import "server-only";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { env } from "./env";
+import { forwardingHeaders } from "./forwarding";
 import { getSessionToken } from "./session";
 
 export type ApiErrorBody = {
@@ -51,7 +52,11 @@ function buildUrl(path: string, query?: Query): string {
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   // Correlates this call with the API's log line; shown to the user on server errors.
   const requestId = crypto.randomUUID().replaceAll("-", "");
-  const headers: Record<string, string> = { Accept: "application/json", "X-Request-ID": requestId };
+  const headers: Record<string, string> = {
+    ...(await clientDetails()),
+    Accept: "application/json",
+    "X-Request-ID": requestId,
+  };
   if (!options.anonymous) {
     const token = await getSessionToken();
     if (!token) redirect("/login");
@@ -133,6 +138,16 @@ export const api = {
   /** Multipart upload (the browser's file is forwarded as is). */
   upload: <T>(path: string, form: FormData) => request<T>(path, { method: "POST", body: form }),
 };
+
+/** The browser's address chain and user agent, for the API's throttles and audit log. */
+async function clientDetails(): Promise<Record<string, string>> {
+  try {
+    return forwardingHeaders(await headers());
+  } catch {
+    // Outside a request (should not happen): send nothing extra.
+    return {};
+  }
+}
 
 /** Same-site path of the page the user was on (for returning after a confirmation). */
 async function returnPath(): Promise<string> {

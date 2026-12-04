@@ -16,7 +16,8 @@ x-api-env: &api-env
   LOG_JSON: ${LOG_JSON:-true}
   # Required outside development: encrypts national IDs (see .env.example).
   DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
-  # Proxies whose X-Forwarded-For is trusted (uvicorn). Only the reverse proxy.
+  # Proxies whose X-Forwarded-For is trusted (uvicorn): the reverse proxy and,
+  # for per-user login throttling, the admin web (see docs/DEPLOYMENT.md §5).
   FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
   METRICS_TOKEN: ${METRICS_TOKEN:-}
   EXCEPTION_OPERATING_AREAS: ${EXCEPTION_OPERATING_AREAS:-}

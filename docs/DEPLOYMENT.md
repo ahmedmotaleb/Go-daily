@@ -49,7 +49,7 @@ Defaults live in `apps/api/app/core/config.py` and `.env.example`. **Empty value
 | `DATABASE_URL` | `postgresql://USER:PASSWORD@HOST:5432/DB?sslmode=require` | `postgres://` and `postgresql://` are normalised to the psycopg driver |
 | `DATA_ENCRYPTION_KEY` | Fernet key (secret) | **Required.** The API refuses to start without it. Generate once: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Losing it makes stored national IDs unreadable; changing it requires re-encrypting them |
 | `CORS_ORIGINS` | `https://admin.example.com` | Comma-separated. The driver app does not need CORS |
-| `FORWARDED_ALLOW_IPS` | The proxy's address (e.g. `10.0.0.5`) | Uvicorn trusts `X-Forwarded-For` only from here. **Never `*`** if the API port can be reached directly |
+| `FORWARDED_ALLOW_IPS` | The proxy's and the admin web's addresses (e.g. `10.0.0.5,10.0.0.6`) | Uvicorn trusts `X-Forwarded-For` only from here. The admin web passes on the browser's address chain with every API call, so listing it gives each office user their own login throttle and real IPs in the audit log. **Never `*`** if the API port can be reached directly, and list the admin web only if it is reachable solely through the proxy |
 | `LOG_LEVEL` / `LOG_JSON` | `INFO` / `true` | JSON lines on stdout |
 | `METRICS_TOKEN` | Random 32+ chars (secret) | Enables `GET /metrics`. Leave empty to disable |
 | `ROUTING_PROVIDER` | `straight_line` (default) or `osrm` | Road-aware route lines (U07). `osrm` needs `ROUTING_URL` of a routing server you run or license |
@@ -63,7 +63,7 @@ Defaults live in `apps/api/app/core/config.py` and `.env.example`. **Empty value
 | `STORAGE_S3_ACCESS_KEY_ID` / `STORAGE_S3_SECRET_ACCESS_KEY` | Secret, scoped to the bucket | Leave empty to use the platform's role or instance credentials |
 | `ATTACHMENT_MAX_BYTES` | `10485760` | Keep the proxy body limit slightly above it |
 | `SESSION_TTL_HOURS_ADMIN` / `_DRIVER`, `SESSION_IDLE_TIMEOUT_HOURS` | 12 / 720 / 72 | |
-| `LOGIN_MAX_FAILED_ATTEMPTS`, `LOGIN_LOCKOUT_MINUTES`, `LOGIN_RATE_LIMIT`, `LOGIN_RATE_WINDOW_SECONDS` | 5, 15, 60, 300 | The per-IP limit covers the whole office (admin logins come from the web server) |
+| `LOGIN_MAX_FAILED_ATTEMPTS`, `LOGIN_LOCKOUT_MINUTES`, `LOGIN_RATE_LIMIT`, `LOGIN_RATE_WINDOW_SECONDS` | 5, 15, 60, 300 | Per client IP. Admin logins arrive from the web server: unless it is listed in `FORWARDED_ALLOW_IPS`, one limit covers the whole office, and anyone who fails 60 logins blocks every staff login for the window |
 | `REDIS_URL` | unset (compose: bundled `redis`) | Redis-compatible store for rate limits shared by all API workers. Use `rediss://` with a password for a managed store outside a private network. If it is unreachable, limits fall back to per-process and `godaily_ratelimit_backend_errors_total` rises; alert on it |
 | `SENSITIVE_RATE_LIMIT`, `SENSITIVE_RATE_WINDOW_SECONDS` | 10, 900 | Per user: password change, 2FA enable/disable, new recovery codes |
 | `DRIVER_APP_MIN_VERSION`, `DRIVER_APP_RECOMMENDED_VERSION` | 0, 0 | Driver app versionCode policy (U44): below the recommended version the app shows an update notice; below the minimum it cannot start a new shift (running shifts continue). See DRIVER_APP_RELEASE.md |
@@ -139,7 +139,7 @@ server {
 server { listen 80; server_name api.example.com admin.example.com; return 301 https://$host$request_uri; }
 ```
 
-- Set `FORWARDED_ALLOW_IPS` on the API to the proxy's address, so audit IPs and the login throttle see real clients.
+- Set `FORWARDED_ALLOW_IPS` on the API to the proxy's address **and the admin web's**, so audit IPs and the login throttle see real clients for both the driver app and the office. With Docker Compose the admin web reaches the API over the compose network; use that network's subnet (for example `172.18.0.0/16`) or a fixed container address. Keep the admin web's port private (compose binds it to `127.0.0.1`), because it forwards the `X-Forwarded-For` it receives.
 - Keep `/docs` off in production (it is, with `APP_ENV=production`).
 - The API sends HSTS in production. Add it at the proxy for the admin hostname too, once HTTPS works everywhere.
 
