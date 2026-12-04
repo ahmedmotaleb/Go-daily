@@ -988,6 +988,7 @@ def void_collection(
     collection = _locked(db, CashCollection, collection_id)
     if collection is None or collection.voided_at is not None:
         raise NotFoundError("التحصيل غير موجود أو ملغي")
+    driver_ledger.ensure_source_open(db, LedgerSource.CASH_COLLECTION, collection.id)
     collection.voided_at = utcnow()
     collection.voided_by_id = actor.id
     collection.void_reason = reason

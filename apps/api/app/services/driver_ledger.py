@@ -139,6 +139,28 @@ def void_source(
         _void(db, entry, actor, reason)
 
 
+def ensure_source_open(db: Session, source_type: LedgerSource, source_id: uuid.UUID) -> None:
+    """Refuse to void a record whose ledger entry lies in a settled period.
+
+    A cash collection, a receipt held by the driver, or an approved driver-paid
+    fuel or expense record posted an entry to the driver's account. Voiding it
+    after that day was finalized would change balances the driver was already
+    settled on (security audit 2, S2-10). Settlement voids are not checked here:
+    they void the settlement's own entry.
+    """
+    entry = db.scalar(
+        select(DriverLedgerEntry).where(
+            DriverLedgerEntry.source_type == source_type,
+            DriverLedgerEntry.source_id == source_id,
+            DriverLedgerEntry.voided_at.is_(None),
+        )
+    )
+    if entry is None:
+        return
+    lock_driver(db, entry.driver_id)
+    _ensure_open_period(db, entry.driver_id, entry.occurred_on)
+
+
 # Entry types the office may post by hand. The others come only from their own
 # flow, which carries its controls: EARNING and PAYMENT from settlements (review,
 # finalize, re-auth), CASH_HANDOVER from cash collections (over-collection

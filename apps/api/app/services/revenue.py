@@ -360,6 +360,7 @@ def add_receipt(db: Session, *, actor: User, entry_id: uuid.UUID, data: ReceiptI
 
 
 def _void_receipt(db: Session, receipt: RevenueReceipt, actor: User, reason: str) -> None:
+    driver_ledger.ensure_source_open(db, LedgerSource.REVENUE_RECEIPT, receipt.id)
     receipt.voided_at = utcnow()
     receipt.voided_by_id = actor.id
     receipt.void_reason = reason

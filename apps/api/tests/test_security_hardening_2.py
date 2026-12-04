@@ -411,3 +411,167 @@ def test_production_refuses_a_wildcard_cors_origin(monkeypatch: pytest.MonkeyPat
     assert any("CORS_ORIGINS" in p and "*" in p for p in settings.environment_problems())
     monkeypatch.setattr(settings, "cors_origins", "https://admin.example.com")
     assert settings.environment_problems() == []
+
+
+# --- S2-10: voids cannot change a finalized settlement period --------------------------
+
+
+def _settle(
+    client: TestClient, db: Session, h: dict[str, str], driver: Any, start: Any, end: Any
+) -> None:
+    """Finalize a settlement of `driver` covering start..end."""
+    make_plan(
+        db,
+        driver,
+        CompensationMethod.DAILY_WAGE,
+        effective_from=local_today() - timedelta(days=60),
+        daily_wage_amount="300",
+    )
+    sid = client.post(
+        f"{API}/settlements",
+        headers=h,
+        json={
+            "driver_id": str(driver.id),
+            "period_start": start.isoformat(),
+            "period_end": end.isoformat(),
+        },
+    ).json()["id"]
+    assert client.post(f"{API}/settlements/{sid}/review", headers=h).status_code == 200
+    res = client.post(f"{API}/settlements/{sid}/finalize", headers=h)
+    assert res.status_code == 200, res.text
+
+
+def _refused(res: Any) -> None:
+    assert res.status_code == 409, res.text
+    assert res.json()["error"]["code"] == "period_settled"
+
+
+def test_cash_collection_in_a_finalized_period_cannot_be_voided(
+    client: TestClient, db: Session
+) -> None:
+    from tests.test_driver_cash import CLOSE
+
+    driver, _, dh, vehicle = make_driver_account(client, db)
+    shift = client.post(
+        f"{API}/driver/shifts/start",
+        headers=dh,
+        json={
+            "vehicle_id": str(vehicle.id),
+            "start_odometer_km": 50_000,
+            "start_odometer_photo_id": start_photo(client, dh),
+        },
+    ).json()
+    closeout = client.post(
+        f"{API}/driver/shifts/{shift['id']}/closeout",
+        headers=dh,
+        json=CLOSE,
+    )
+    assert closeout.status_code == 201, closeout.text
+    _, acc = login_as(client, db, UserRole.ACCOUNTANT)
+    collection = client.post(
+        f"{API}/cash/collections",
+        headers=acc,
+        json={"driver_id": str(driver.id), "closeout_id": closeout.json()["id"], "amount": "200"},
+    )
+    assert collection.status_code == 201, collection.text
+    _settle(client, db, acc, driver, local_today(), local_today())
+    _refused(
+        client.post(
+            f"{API}/cash/collections/{collection.json()['id']}/void",
+            headers=acc,
+            json={"reason": "خطأ"},
+        )
+    )
+
+
+def test_driver_receipt_in_a_finalized_period_cannot_be_voided(
+    client: TestClient, db: Session
+) -> None:
+    from tests.test_finance_settlements import _revenue
+
+    _, h = login_as(client, db, UserRole.ACCOUNTANT)
+    driver = make_driver(db)
+    vehicle = make_vehicle(db)
+    day = local_today() - timedelta(days=10)
+    entry = _revenue(client, h, str(vehicle.id), str(driver.id), "300", day)
+    receipt = client.post(
+        f"{API}/revenue/{entry['id']}/receipts",
+        headers=h,
+        json={
+            "received_at": (utcnow() - timedelta(days=10)).isoformat(),
+            "amount": "300",
+            "method": "CASH",
+            "received_by": "DRIVER",
+        },
+    )
+    assert receipt.status_code == 201, receipt.text
+    receipt_id = receipt.json()["receipts"][-1]["id"]
+    _settle(client, db, h, driver, day - timedelta(days=3), day + timedelta(days=3))
+    _refused(
+        client.post(f"{API}/revenue/receipts/{receipt_id}/void", headers=h, json={"reason": "خطأ"})
+    )
+
+
+@pytest.mark.parametrize("kind", ["fuel", "expenses"])
+def test_approved_driver_paid_cost_in_a_finalized_period_cannot_be_voided(
+    client: TestClient, db: Session, kind: str
+) -> None:
+    from tests.factories import expense_category_id, fuel_type_id
+
+    _, h = login_as(client, db, UserRole.ACCOUNTANT)
+    driver = make_driver(db)
+    vehicle = make_vehicle(db)
+    when = utcnow() - timedelta(days=10)
+    body: dict[str, object] = {
+        "vehicle_id": str(vehicle.id),
+        "driver_id": str(driver.id),
+        "occurred_at": when.isoformat(),
+        "paid_by": "DRIVER",
+        "approve_now": True,
+    }
+    if kind == "fuel":
+        body |= {"fuel_type_id": fuel_type_id(db, "CNG"), "quantity": "30", "total_amount": "210"}
+    else:
+        body |= {"category_id": expense_category_id(db, "TOLL"), "amount": "20"}
+    created = client.post(f"{API}/{kind}", headers=h, json=body)
+    assert created.status_code == 201, created.text
+    assert created.json()["status"] == "APPROVED"
+    record_id = created.json()["id"]
+    day = local_today() - timedelta(days=10)
+    _settle(client, db, h, driver, day - timedelta(days=3), day + timedelta(days=3))
+    _refused(client.post(f"{API}/{kind}/{record_id}/void", headers=h, json={"reason": "خطأ"}))
+    # A correction voids the original too, so it is refused the same way.
+    _refused(
+        client.post(
+            f"{API}/{kind}/{record_id}/correct", headers=h, json={**body, "reason": "تصحيح"}
+        )
+    )
+
+
+def test_voids_outside_a_finalized_period_still_work(client: TestClient, db: Session) -> None:
+    from tests.factories import expense_category_id
+
+    _, h = login_as(client, db, UserRole.ACCOUNTANT)
+    driver = make_driver(db)
+    vehicle = make_vehicle(db)
+    created = client.post(
+        f"{API}/expenses",
+        headers=h,
+        json={
+            "vehicle_id": str(vehicle.id),
+            "driver_id": str(driver.id),
+            "occurred_at": (utcnow() - timedelta(days=2)).isoformat(),
+            "paid_by": "DRIVER",
+            "approve_now": True,
+            "category_id": expense_category_id(db, "TOLL"),
+            "amount": "20",
+        },
+    )
+    assert created.status_code == 201, created.text
+    # Settled period ends before the expense's day.
+    day = local_today() - timedelta(days=10)
+    _settle(client, db, h, driver, day - timedelta(days=3), day + timedelta(days=3))
+    res = client.post(
+        f"{API}/expenses/{created.json()['id']}/void", headers=h, json={"reason": "خطأ"}
+    )
+    assert res.status_code == 200, res.text
