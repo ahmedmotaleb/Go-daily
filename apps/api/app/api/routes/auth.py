@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, status
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from app.api.deps import CurrentSession, CurrentUser, DbSession
 from app.core import ratelimit
@@ -24,7 +24,7 @@ from app.schemas.auth import (
     TwoFactorSetupOut,
     TwoFactorStatusOut,
 )
-from app.schemas.common import Message
+from app.schemas.common import Message, StrictInput
 from app.schemas.user import CurrentUserOut, UserOut
 from app.services import auth as auth_service
 from app.services import reauth, two_factor
@@ -166,7 +166,7 @@ def me(user: CurrentUser) -> CurrentUserOut:
     return current_user_out(user)
 
 
-class ReauthIn(BaseModel):
+class ReauthIn(StrictInput):
     password: str = Field(min_length=1, max_length=256)
     code: str | None = Field(default=None, max_length=20)
 

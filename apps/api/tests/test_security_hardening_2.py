@@ -234,3 +234,63 @@ def test_tracking_event_details_are_bounded(client: TestClient, db: Session) -> 
         json={"events": [_tracking_event(shift_id, details=small)]},
     )
     assert res.status_code == 200, res.text
+
+
+# --- S2-3: staff endpoints reject unknown fields; the driver app stays lenient ---------
+
+
+def test_staff_inputs_reject_unknown_fields(client: TestClient, db: Session) -> None:
+    _, h = login_as(client, db, UserRole.ADMIN)
+    body = {
+        "internal_code": "gd-xtra",
+        "plate_number": "س ص ع ٤٥٦",
+        "vehicle_type_id": vehicle_type_id(db),
+        "ownership_status": "OWNED",
+        "is_admin": True,
+    }
+    res = client.post(f"{API}/vehicles", headers=h, json=body)
+    assert res.status_code == 422, res.text
+    fields = res.json()["error"]["details"]["fields"]
+    assert fields[0]["type"] == "extra_forbidden"
+    assert fields[0]["loc"][-1] == "is_admin"
+
+
+def test_every_staff_input_schema_forbids_unknown_fields() -> None:
+    """Every request body a staff route accepts is strict (driver-app bodies are not)."""
+    from fastapi.routing import APIRoute
+    from pydantic import BaseModel
+
+    from tests.test_security import _routes
+
+    lenient: set[str] = set()
+    checked = 0
+    for _method, path, route in _routes():
+        assert isinstance(route, APIRoute)
+        if "/driver/" in path or path.endswith("/trackers/{provider}/events"):
+            continue
+        # Shared with the driver app, which stays lenient (owner decision).
+        if path in ("/api/v1/auth/login", "/api/v1/auth/change-password"):
+            continue
+        body = route.body_field
+        if body is None:
+            continue
+        model = body.field_info.annotation
+        # Multipart forms are FastAPI-generated models (Body_*), not JSON bodies.
+        if isinstance(model, type) and issubclass(model, BaseModel):
+            if model.__name__.startswith("Body_"):
+                continue
+            checked += 1
+            if model.model_config.get("extra") != "forbid":
+                lenient.add(f"{path} {model.__name__}")
+    assert checked > 100, checked  # the walk really found the staff bodies
+    assert sorted(lenient) == []
+
+
+def test_driver_app_inputs_still_ignore_unknown_fields(client: TestClient, db: Session) -> None:
+    h, shift_id = _driver_shift(client, db)
+    res = client.post(
+        f"{API}/driver/tracking/events",
+        headers=h,
+        json={"events": [_tracking_event(shift_id, added_in_a_later_app=1)]},
+    )
+    assert res.status_code == 200, res.text

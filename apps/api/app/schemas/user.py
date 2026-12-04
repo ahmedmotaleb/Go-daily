@@ -5,10 +5,10 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import EmailStr, Field, field_validator
 
 from app.core.permissions import UserRole
-from app.schemas.common import ORMModel, PhoneMixin, ShortText
+from app.schemas.common import ORMModel, PhoneMixin, ShortText, StrictInput
 
 
 def _lower_email(value: object) -> object:
@@ -39,7 +39,7 @@ class CurrentUserOut(UserOut):
     twofa_setup_required: bool = False
 
 
-class UserCreate(PhoneMixin):
+class UserCreate(StrictInput, PhoneMixin):
     full_name: ShortText
     phone: str
     email: EmailStr | None = None
@@ -50,7 +50,7 @@ class UserCreate(PhoneMixin):
     _email = field_validator("email", mode="before")(_lower_email)
 
 
-class UserUpdate(PhoneMixin):
+class UserUpdate(StrictInput, PhoneMixin):
     full_name: ShortText | None = None
     phone: str | None = None
     email: EmailStr | None = None
@@ -60,5 +60,5 @@ class UserUpdate(PhoneMixin):
     _email = field_validator("email", mode="before")(_lower_email)
 
 
-class PasswordReset(BaseModel):
+class PasswordReset(StrictInput):
     new_password: str = Field(min_length=1, max_length=256)

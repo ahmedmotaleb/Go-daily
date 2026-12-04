@@ -25,6 +25,7 @@ from app.core.time import local_today
 from app.models.shift import Shift
 from app.models.trackers import RawEventStatus, TrackerBinding, TrackerDevice
 from app.models.user import User
+from app.schemas.common import StrictInput
 from app.services.trackers import ingest as service
 from app.services.trackers import reconcile
 
@@ -42,13 +43,13 @@ class IngestOut(BaseModel):
     quarantined: dict[str, int]
 
 
-class DeviceIn(BaseModel):
+class DeviceIn(StrictInput):
     provider: str = Field(min_length=1, max_length=40)
     external_id: str = Field(min_length=1, max_length=100)
     label: str | None = Field(default=None, max_length=100)
 
 
-class BindIn(BaseModel):
+class BindIn(StrictInput):
     vehicle_id: uuid.UUID
     starts_at: AwareDatetime | None = None
 
