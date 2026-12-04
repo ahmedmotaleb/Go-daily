@@ -16,12 +16,15 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.permissions import UserRole
-from app.core.time import local_today
+from app.core.time import local_today, utcnow
 from app.models.driver import CompensationMethod
 from tests.factories import (
     login_as,
     make_driver,
+    make_driver_account,
     make_plan,
+    start_photo,
+    vehicle_type_id,
 )
 
 API = "/api/v1"
@@ -146,3 +149,88 @@ def test_manual_ledger_entry_with_an_unknown_vehicle_is_refused(
         json=_manual(local_today(), vehicle_id=str(uuid.uuid4())),
     )
     assert res.status_code == 404, res.text
+
+
+# --- S2-2: values PostgreSQL cannot store are a 422, never a 500 ------------------------
+
+
+def test_nul_character_in_text_input_is_a_validation_error(client: TestClient, db: Session) -> None:
+    _, h = login_as(client, db, UserRole.ADMIN)
+    res = client.get(f"{API}/users", headers=h, params={"q": "a\x00b"})
+    assert res.status_code == 422, res.text
+    assert res.json()["error"]["code"] == "invalid_value"
+    body = {
+        "internal_code": "gd-nul",
+        "plate_number": "ن ص ل ١٢٣",
+        "vehicle_type_id": vehicle_type_id(db),
+        "ownership_status": "OWNED",
+        "notes": "ملاحظة\u0000مخفية",
+    }
+    res = client.post(f"{API}/vehicles", headers=h, json=body)
+    assert res.status_code == 422, res.text
+
+
+def _driver_shift(client: TestClient, db: Session) -> tuple[dict[str, str], str]:
+    _, _, h, vehicle = make_driver_account(client, db)
+    res = client.post(
+        f"{API}/driver/shifts/start",
+        headers=h,
+        json={
+            "vehicle_id": str(vehicle.id),
+            "start_odometer_km": 50_000,
+            "start_odometer_photo_id": start_photo(client, h),
+        },
+    )
+    assert res.status_code == 201, res.text
+    return h, res.json()["id"]
+
+
+def test_gps_batch_device_counter_is_bounded(client: TestClient, db: Session) -> None:
+    h, shift_id = _driver_shift(client, db)
+    res = client.post(
+        f"{API}/driver/tracking/points",
+        headers=h,
+        json={
+            "batch_id": str(uuid.uuid4()),
+            "shift_id": shift_id,
+            "points": [
+                {
+                    "client_point_id": str(uuid.uuid4()),
+                    "recorded_at": utcnow().isoformat(),
+                    "latitude": 30.05,
+                    "longitude": 31.24,
+                    "source": "GPS",
+                }
+            ],
+            "device": {"pending_points": 2**40},
+        },
+    )
+    assert res.status_code == 422, res.text
+
+
+def _tracking_event(shift_id: str, **extra: object) -> dict[str, object]:
+    return {
+        "client_event_id": str(uuid.uuid4()),
+        "event_type": "LOCATION_DISABLED",
+        "occurred_at": utcnow().isoformat(),
+        "shift_id": shift_id,
+        **extra,
+    }
+
+
+def test_tracking_event_details_are_bounded(client: TestClient, db: Session) -> None:
+    h, shift_id = _driver_shift(client, db)
+    big = {"blob": "x" * 20_000}
+    res = client.post(
+        f"{API}/driver/tracking/events",
+        headers=h,
+        json={"events": [_tracking_event(shift_id, details=big)]},
+    )
+    assert res.status_code == 422, res.text
+    small = {"provider": "gps", "enabled": False}
+    res = client.post(
+        f"{API}/driver/tracking/events",
+        headers=h,
+        json={"events": [_tracking_event(shift_id, details=small)]},
+    )
+    assert res.status_code == 200, res.text
