@@ -61,7 +61,9 @@ def _bulk(db, model, rows):  # type: ignore[no-untyped-def]
 
 
 def main() -> None:
-    assert engine.url.database and engine.url.database.endswith("_perf"), "perf DB only"
+    # Not an assert: `python -O` strips those, and this creates known-password users.
+    if not (engine.url.database and engine.url.database.endswith("_perf")):
+        raise SystemExit("seed_perf refuses any database whose name does not end with _perf")
     now = utcnow()
     today = local_today()
     with SessionLocal() as db:

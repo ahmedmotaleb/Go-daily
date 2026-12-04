@@ -385,3 +385,15 @@ def test_voiding_a_revenue_receipt_locks_the_receipt(client: TestClient, db: Ses
         event.remove(engine, "before_cursor_execute", capture)
     assert res.status_code == 200, res.text
     assert any("revenue_receipts" in s and "FOR UPDATE" in s for s in seen), seen
+
+
+# --- S2-6: prune-gps refuses a retention period that would delete recent data ----------
+
+
+@pytest.mark.parametrize("days", ["-1", "0"])
+def test_prune_gps_refuses_a_non_positive_retention(days: str) -> None:
+    from app.cli import build_parser
+
+    with pytest.raises(SystemExit) as exc:
+        build_parser().parse_args(["prune-gps", "--older-than-days", days])
+    assert exc.value.code == 2

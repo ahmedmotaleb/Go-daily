@@ -128,6 +128,21 @@ def cmd_generate_notifications(_: argparse.Namespace) -> int:
     return 1 if outcome["errors"] else 0
 
 
+def _positive_days(value: str) -> int:
+    """A retention period of at least one day (security audit 2, S2-6).
+
+    0 used to fall back silently to the default and a negative number put the
+    cut-off in the future, deleting the GPS points of every finished shift.
+    """
+    try:
+        days = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a whole number of days") from exc
+    if days < 1:
+        raise argparse.ArgumentTypeError("must be at least 1 day")
+    return days
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="app.cli", description="Go Daily operations CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -136,7 +151,7 @@ def build_parser() -> argparse.ArgumentParser:
         "bootstrap-admin", help="Create the first SUPER_ADMIN from BOOTSTRAP_ADMIN_* env vars"
     ).set_defaults(func=cmd_bootstrap_admin)
     prune = sub.add_parser("prune-gps", help="Delete raw GPS points past the retention period")
-    prune.add_argument("--older-than-days", type=int, default=None)
+    prune.add_argument("--older-than-days", type=_positive_days, default=None)
     prune.set_defaults(func=cmd_prune_gps)
     sub.add_parser(
         "refresh-track-summaries",
