@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import time
 import uuid
 from datetime import timedelta
 from decimal import Decimal
@@ -617,3 +618,112 @@ def test_driver_password_reset_attempts_are_rate_limited(client: TestClient, db:
     ]
     assert codes[0] == 422
     assert codes[-1] == 429, codes
+
+
+# --- S2-7: staff logins are throttled per real client IP and per account ---------------
+
+BFF_SECRET = "test-bff-secret"
+VECTOR = "5b4363eed42a7bba6c14d756d2041873b69cab36c914e9df37d97a2007bfa34b"
+
+
+@pytest.fixture()
+def bff_secret(monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setattr(get_settings(), "bff_shared_secret", SecretStr(BFF_SECRET))
+    return BFF_SECRET
+
+
+@pytest.fixture()
+def small_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api.routes import auth as auth_routes
+    from app.core.ratelimit import SlidingWindowLimiter
+
+    monkeypatch.setattr(auth_routes, "login_limiter", SlidingWindowLimiter(3, 300))
+    monkeypatch.setattr(auth_routes, "login_account_limiter", SlidingWindowLimiter(4, 300))
+
+
+def _signed(ip: str, *, secret: str = BFF_SECRET, at: int | None = None) -> dict[str, str]:
+    from app.core.client_ip import signature_header
+
+    return {
+        "X-GoDaily-Client-IP": ip,
+        "X-GoDaily-Client-Signature": signature_header(ip, secret, at or int(time.time())),
+    }
+
+
+def _bad_login(client: TestClient, phone: str, headers: dict[str, str] | None = None) -> int:
+    res = client.post(
+        f"{API}/auth/login",
+        headers=headers or {},
+        json={"phone": phone, "password": "wrong-password", "client": "web"},
+    )
+    return res.status_code
+
+
+def test_client_ip_signature_matches_the_shared_test_vector() -> None:
+    from app.core.client_ip import signature_header
+
+    assert (
+        signature_header("198.51.100.7", BFF_SECRET, 1_700_000_000) == f"t=1700000000,v1={VECTOR}"
+    )
+
+
+def test_signed_client_ips_get_their_own_login_bucket(
+    client: TestClient, bff_secret: str, small_limits: None
+) -> None:
+    phones = [f"0101{n:07d}" for n in range(8)]
+    a = [_bad_login(client, phones[i], _signed("198.51.100.7")) for i in range(4)]
+    assert a[:3] == [401, 401, 401] and a[3] == 429
+    # Another office user, another address: not blocked by the first one's failures.
+    assert _bad_login(client, phones[5], _signed("203.0.113.20")) == 401
+
+
+def test_forged_or_stale_client_ip_headers_are_ignored(
+    client: TestClient, bff_secret: str, small_limits: None
+) -> None:
+    phones = [f"0102{n:07d}" for n in range(8)]
+    forged = {"X-GoDaily-Client-IP": "192.0.2.1", "X-GoDaily-Client-Signature": "t=1,v1=00"}
+    stale = _signed("192.0.2.2", at=int(time.time()) - 3600)
+    wrong_key = _signed("192.0.2.3", secret="not-the-secret")
+    # All three fall back to the connection's own address: one shared bucket.
+    codes = [
+        _bad_login(client, phones[0], forged),
+        _bad_login(client, phones[1], stale),
+        _bad_login(client, phones[2], wrong_key),
+        _bad_login(client, phones[3]),
+    ]
+    assert codes == [401, 401, 401, 429]
+
+
+def test_client_ip_header_is_ignored_without_a_configured_secret(
+    client: TestClient, small_limits: None
+) -> None:
+    phones = [f"0103{n:07d}" for n in range(8)]
+    codes = [_bad_login(client, phones[i], _signed(f"198.51.100.{i}")) for i in range(4)]
+    assert codes[3] == 429
+
+
+def test_audit_log_records_the_signed_client_ip(
+    client: TestClient, db: Session, bff_secret: str
+) -> None:
+    from sqlalchemy import select
+
+    from app.models.audit import AuditLog
+
+    _bad_login(client, "01040000001", _signed("198.51.100.99"))
+    row = db.scalars(
+        select(AuditLog)
+        .where(AuditLog.action == "auth.login.failed")
+        .order_by(AuditLog.occurred_at.desc())
+    ).first()
+    assert row is not None
+    assert str(row.ip_address) == "198.51.100.99"
+
+
+def test_login_attempts_are_limited_per_account_across_addresses(
+    client: TestClient, bff_secret: str, small_limits: None
+) -> None:
+    phone = "01050000001"
+    codes = [_bad_login(client, phone, _signed(f"198.51.100.{10 + i}")) for i in range(5)]
+    assert codes[:4] == [401] * 4 and codes[4] == 429, codes
+    # Other accounts are not affected.
+    assert _bad_login(client, "01050000002", _signed("198.51.100.50")) == 401

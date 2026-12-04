@@ -12,6 +12,7 @@ from app.core import ratelimit
 from app.core.config import get_settings
 from app.core.errors import PermissionDenied, TooManyRequests
 from app.core.permissions import STAFF_ROLES, permissions_for
+from app.core.phone import InvalidPhoneError, normalize_phone
 from app.models.user import ClientType, User
 from app.schemas.auth import (
     ChangePasswordRequest,
@@ -62,10 +63,16 @@ def _login_out(result: auth_service.LoginResult) -> LoginResponse:
     )
 
 
+def client_ip(request: Request) -> str:
+    """The resolved client address (signed office address or the connection's)."""
+    resolved = request.scope.get("godaily.client_ip")
+    if resolved:
+        return str(resolved)
+    return request.client.host if request.client else "unknown"
+
+
 def _limit(request: Request, limiter: ratelimit.RateLimiter | None = None) -> None:
-    retry_after = (limiter or login_limiter).hit(
-        request.client.host if request.client else "unknown"
-    )
+    retry_after = (limiter or login_limiter).hit(client_ip(request))
     if retry_after is not None:
         raise TooManyRequests(
             "محاولات دخول كثيرة من هذا الجهاز، حاول بعد قليل",
@@ -83,9 +90,32 @@ login_limiter = ratelimit.build(
 code_limiter = ratelimit.build(
     "login_2fa", _settings.login_rate_limit, _settings.login_rate_window_seconds, _redis
 )
+# Per account, from any address (S2-7): spreading guesses over many addresses
+# does not help against one account. Keyed by the normalised phone number.
+login_account_limiter = ratelimit.build(
+    "login_account",
+    _settings.login_account_rate_limit,
+    _settings.login_account_rate_window_seconds,
+    _redis,
+)
 sensitive_limiter = ratelimit.build(
     "sensitive", _settings.sensitive_rate_limit, _settings.sensitive_rate_window_seconds, _redis
 )
+
+
+def _limit_account(phone: str) -> None:
+    try:
+        key = normalize_phone(phone)
+    except InvalidPhoneError:
+        key = phone.strip()
+    retry_after = login_account_limiter.hit(f"phone:{key}")
+    if retry_after is not None:
+        # Same message as the per-address limit: it says nothing about the account.
+        raise TooManyRequests(
+            "محاولات دخول كثيرة، حاول بعد قليل",
+            code="rate_limited",
+            details={"retry_after_seconds": retry_after},
+        )
 
 
 def limit_sensitive_action(user: User) -> None:
@@ -101,6 +131,7 @@ def limit_sensitive_action(user: User) -> None:
 @router.post("/login", response_model=LoginResponse)
 def login(body: LoginRequest, request: Request, db: DbSession) -> LoginResponse:
     _limit(request)
+    _limit_account(body.phone)
     result = auth_service.login(
         db,
         phone=body.phone,

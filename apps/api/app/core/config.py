@@ -101,10 +101,17 @@ class Settings(BaseSettings):
     twofa_required_roles: str = "SUPER_ADMIN,ADMIN"
     # Minutes allowed between the password step and the code step.
     twofa_challenge_minutes: int = 5
-    # Login attempts per client IP per window (all accounts). The admin web
-    # logs users in from its server, so this must cover the whole office.
+    # Login attempts per client IP per window (all accounts). Office users get
+    # their own address only when BFF_SHARED_SECRET is set (S2-7); without it
+    # every admin login shares the admin web server's address.
     login_rate_limit: int = 60
     login_rate_window_seconds: int = 300
+    # Login attempts per account (phone number) per window, from any address.
+    login_account_rate_limit: int = 20
+    login_account_rate_window_seconds: int = 300
+    # Shared with the admin web: it signs the office user's real address with
+    # it (app.core.client_ip). Random 32+ characters; never sent to browsers.
+    bff_shared_secret: SecretStr | None = None
     # Password change, 2FA enable/disable and new recovery codes, per user (U32).
     sensitive_rate_limit: int = 10
     sensitive_rate_window_seconds: int = 900

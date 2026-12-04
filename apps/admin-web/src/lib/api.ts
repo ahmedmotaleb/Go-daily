@@ -139,10 +139,14 @@ export const api = {
   upload: <T>(path: string, form: FormData) => request<T>(path, { method: "POST", body: form }),
 };
 
-/** The browser's address chain and user agent, for the API's throttles and audit log. */
+/** The office user's signed address and user agent, for the API's throttles and audit log. */
 async function clientDetails(): Promise<Record<string, string>> {
   try {
-    return forwardingHeaders(await headers());
+    return forwardingHeaders(await headers(), {
+      secret: env.bffSharedSecret,
+      hops: env.trustedProxyHops,
+      now: Math.floor(Date.now() / 1000),
+    });
   } catch {
     // Outside a request (should not happen): send nothing extra.
     return {};

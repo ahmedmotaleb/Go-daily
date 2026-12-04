@@ -23,6 +23,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.core.client_ip import IP_HEADER, SIGNATURE_HEADER, verified_client_ip
 from app.core.config import get_settings
 from app.core.metrics import http_metrics
 from app.core.request_context import RequestContext, reset_request_context, set_request_context
@@ -151,9 +152,15 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         token = request_id_var.set(rid)
         # Kept on the scope too: the 500 handler runs after this middleware.
         request.scope["godaily.request_id"] = rid
+        # The office user's address when the admin web vouches for it (S2-7),
+        # otherwise the connection's own address.
+        client_ip = verified_client_ip(
+            request.headers.get(IP_HEADER), request.headers.get(SIGNATURE_HEADER)
+        ) or (request.client.host if request.client else None)
+        request.scope["godaily.client_ip"] = client_ip
         ctx_token = set_request_context(
             RequestContext(
-                ip_address=request.client.host if request.client else None,
+                ip_address=client_ip,
                 user_agent=(request.headers.get("user-agent") or "")[:255] or None,
             )
         )

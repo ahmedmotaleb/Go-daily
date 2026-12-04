@@ -16,10 +16,11 @@ x-api-env: &api-env
   LOG_JSON: ${LOG_JSON:-true}
   # Required outside development: encrypts national IDs (see .env.example).
   DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
-  # Proxies whose X-Forwarded-For is trusted (uvicorn): the reverse proxy and,
-  # for per-user login throttling, the admin web (see docs/DEPLOYMENT.md §5).
+  # Proxies whose X-Forwarded-For is trusted (uvicorn). Only the reverse proxy.
   FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
   METRICS_TOKEN: ${METRICS_TOKEN:-}
+  # Same value for the admin web: signs office users' addresses (S2-7).
+  BFF_SHARED_SECRET: ${BFF_SHARED_SECRET:-}
   EXCEPTION_OPERATING_AREAS: ${EXCEPTION_OPERATING_AREAS:-}
   NOTIFICATION_CHANNELS: ${NOTIFICATION_CHANNELS:-}
   BOOTSTRAP_ADMIN_PHONE: ${BOOTSTRAP_ADMIN_PHONE:-}
@@ -115,6 +116,8 @@ services:
       MAP_TILE_ATTRIBUTION: ${MAP_TILE_ATTRIBUTION:-}
       MAP_TILE_MAX_ZOOM: ${MAP_TILE_MAX_ZOOM:-}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      BFF_SHARED_SECRET: ${BFF_SHARED_SECRET:-}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
     ports:
       - "127.0.0.1:${WEB_PORT:-3000}:3000"
     depends_on:
