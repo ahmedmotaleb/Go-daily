@@ -376,7 +376,9 @@ def _void_receipt(db: Session, receipt: RevenueReceipt, actor: User, reason: str
 
 
 def void_receipt(db: Session, *, actor: User, receipt_id: uuid.UUID, reason: str) -> RevenueEntry:
-    receipt = db.get(RevenueReceipt, receipt_id)
+    # Locked like every other void: two voids of the same receipt at once must
+    # not both pass the check below (security audit 2, S2-5).
+    receipt = db.get(RevenueReceipt, receipt_id, with_for_update=True)
     if receipt is None:
         raise NotFoundError("المقبوض غير موجود")
     if receipt.voided_at is not None:

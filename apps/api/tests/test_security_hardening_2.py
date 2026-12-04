@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -27,6 +28,7 @@ from tests.factories import (
     make_driver,
     make_driver_account,
     make_plan,
+    make_vehicle,
     start_photo,
     vehicle_type_id,
 )
@@ -344,3 +346,42 @@ def test_webhook_body_is_read_with_a_cap() -> None:
     assert req.read <= 300  # stopped soon after the cap, not after 100 KB
     ok = _Request([b"ab", b"cd"])
     assert asyncio.run(read_capped(ok, 250)) == b"abcd"  # type: ignore[arg-type]
+
+
+# --- S2-5: voiding a revenue receipt locks it, so two voids cannot both run ------------
+
+
+def test_voiding_a_revenue_receipt_locks_the_receipt(client: TestClient, db: Session) -> None:
+    from app.core.db import engine
+    from tests.test_finance_settlements import _revenue
+
+    _, h = login_as(client, db, UserRole.ACCOUNTANT)
+    driver = make_driver(db)
+    vehicle = make_vehicle(db)
+    entry = _revenue(client, h, str(vehicle.id), str(driver.id), "100", local_today())
+    receipt = client.post(
+        f"{API}/revenue/{entry['id']}/receipts",
+        headers=h,
+        json={
+            "received_at": utcnow().isoformat(),
+            "amount": "50",
+            "method": "CASH",
+            "received_by": "DRIVER",
+        },
+    )
+    assert receipt.status_code == 201, receipt.text
+    receipt_id = receipt.json()["receipts"][-1]["id"]
+    seen: list[str] = []
+
+    def capture(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        res = client.post(
+            f"{API}/revenue/receipts/{receipt_id}/void", headers=h, json={"reason": "خطأ"}
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert res.status_code == 200, res.text
+    assert any("revenue_receipts" in s and "FOR UPDATE" in s for s in seen), seen
