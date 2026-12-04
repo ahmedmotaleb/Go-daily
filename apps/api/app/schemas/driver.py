@@ -84,7 +84,12 @@ class DriverSensitiveOut(BaseModel):
 
 
 class DriverAccountCreate(StrictInput):
+    """A driver's first app password, confirmed with the staff member's own
+    password (and 2FA code when they use it): security audit 2, S2-12."""
+
     password: str = Field(min_length=1, max_length=256)
+    current_password: str = Field(min_length=1, max_length=256)
+    code: str | None = Field(default=None, max_length=20)
 
 
 class CompensationPlanCreate(StrictInput):

@@ -620,6 +620,97 @@ def test_driver_password_reset_attempts_are_rate_limited(client: TestClient, db:
     assert codes[-1] == 429, codes
 
 
+# --- S2-12: creating a driver's app account needs the staff member's own password ------
+
+
+def _create_account(
+    client: TestClient, h: dict[str, str], driver_id: object, **body: object
+) -> Any:
+    return client.post(
+        f"{API}/drivers/{driver_id}/account",
+        headers=h,
+        json={"password": "Driver-first-pass-1", **body},
+    )
+
+
+def test_driver_account_creation_needs_the_staff_members_password(
+    client: TestClient, db: Session
+) -> None:
+    from sqlalchemy import select
+
+    from app.models.audit import AuditLog
+    from tests.factories import DEFAULT_PASSWORD
+
+    driver = make_driver(db)
+    ops_user, ops = login_as(client, db, UserRole.OPERATIONS)
+
+    missing = _create_account(client, ops, driver.id)
+    assert missing.status_code == 422, missing.text
+
+    wrong = _create_account(client, ops, driver.id, current_password="not-my-password")
+    assert wrong.status_code == 422, wrong.text
+    assert wrong.json()["error"]["details"]["fields"][0]["loc"] == ["current_password"]
+    db.expire_all()
+    assert make_driver_reloaded(db, driver.id).user_id is None
+    failed = db.scalar(
+        select(AuditLog)
+        .where(AuditLog.action == "auth.reauth.failed", AuditLog.actor_user_id == ops_user.id)
+        .limit(1)
+    )
+    assert failed is not None
+
+    ok = _create_account(client, ops, driver.id, current_password=DEFAULT_PASSWORD)
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["app_account_active"] is True
+
+
+def test_driver_account_creation_needs_the_2fa_code_when_enrolled(
+    client: TestClient, db: Session
+) -> None:
+    from app.core import totp
+    from tests.factories import DEFAULT_PASSWORD
+
+    driver = make_driver(db)
+    _, ops = login_as(client, db, UserRole.OPERATIONS)
+    secret = client.post(f"{API}/auth/2fa/setup", headers=ops).json()["secret"]
+    step = totp.step_at(utcnow())
+    enabled = client.post(
+        f"{API}/auth/2fa/enable", headers=ops, json={"code": totp.code_for(secret, step)}
+    )
+    assert enabled.status_code == 200, enabled.text
+
+    no_code = _create_account(client, ops, driver.id, current_password=DEFAULT_PASSWORD)
+    assert no_code.status_code == 422 and "code" in no_code.text
+
+    ok = _create_account(
+        client,
+        ops,
+        driver.id,
+        current_password=DEFAULT_PASSWORD,
+        code=totp.code_for(secret, step + 1),
+    )
+    assert ok.status_code == 201, ok.text
+
+
+def test_driver_account_creation_attempts_are_rate_limited(client: TestClient, db: Session) -> None:
+    driver = make_driver(db)
+    _, ops = login_as(client, db, UserRole.OPERATIONS)
+    codes = [
+        _create_account(client, ops, driver.id, current_password="guess").status_code
+        for _ in range(12)
+    ]
+    assert codes[0] == 422
+    assert codes[-1] == 429, codes
+
+
+def make_driver_reloaded(db: Session, driver_id: uuid.UUID) -> Any:
+    from app.models.driver import Driver
+
+    driver = db.get(Driver, driver_id)
+    assert driver is not None
+    return driver
+
+
 # --- S2-7: staff logins are throttled per real client IP and per account ---------------
 
 BFF_SECRET = "test-bff-secret"

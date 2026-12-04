@@ -99,10 +99,29 @@ def get_driver_sensitive(
     )
 
 
+def _confirm_staff(
+    db: DbSession, actor: Writer, session: CurrentSession, password: str, code: str | None
+) -> None:
+    """Whoever sets a driver's password must prove it is really them, every time
+    (security audit 2, S2-11 and S2-12): a recent login does not count, guesses
+    are rate-limited and failures audited."""
+    limit_sensitive_action(actor)
+    reauth.confirm(
+        db, session=session, password=password, code=code, error_field="current_password"
+    )
+
+
 @router.post("/{driver_id}/account", response_model=DriverOut, status_code=status.HTTP_201_CREATED)
 def create_driver_account(
-    driver_id: uuid.UUID, body: DriverAccountCreate, actor: Writer, db: DbSession
+    driver_id: uuid.UUID,
+    body: DriverAccountCreate,
+    actor: Writer,
+    session: CurrentSession,
+    db: DbSession,
 ) -> DriverOut:
+    # Setting a driver's first password needs the same proof as resetting it
+    # (security audit 2, S2-12; see S2-11 below).
+    _confirm_staff(db, actor, session, body.current_password, body.code)
     drivers_service.create_app_account(db, actor=actor, driver_id=driver_id, password=body.password)
     return _detail(db, driver_id)
 
@@ -115,16 +134,7 @@ def reset_driver_account_password(
     session: CurrentSession,
     db: DbSession,
 ) -> Message:
-    # Whoever sets a driver's password must prove it is really them, every time
-    # (security audit 2, S2-11): guesses are rate-limited and failures audited.
-    limit_sensitive_action(actor)
-    reauth.confirm(
-        db,
-        session=session,
-        password=body.current_password,
-        code=body.code,
-        error_field="current_password",
-    )
+    _confirm_staff(db, actor, session, body.current_password, body.code)
     drivers_service.reset_app_password(
         db, actor=actor, driver_id=driver_id, password=body.new_password
     )
