@@ -50,6 +50,7 @@ Defaults live in `apps/api/app/core/config.py` and `.env.example`. **Empty value
 | `DATA_ENCRYPTION_KEY` | Fernet key (secret) | **Required.** The API refuses to start without it. Generate once: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Losing it makes stored national IDs unreadable; changing it requires re-encrypting them |
 | `CORS_ORIGINS` | `https://admin.example.com` | Comma-separated. The driver app does not need CORS |
 | `FORWARDED_ALLOW_IPS` | The proxy's address (e.g. `10.0.0.5`) | Uvicorn trusts `X-Forwarded-For` only from here. **Never `*`** if the API port can be reached directly |
+| `BFF_SHARED_SECRET` | Random 32+ chars (secret), **same value on the admin web** | The admin web signs each office user's address with it (`X-GoDaily-Client-IP`), so staff logins are throttled per user and the audit log shows real IPs. The API accepts the address only with a valid signature less than 2 minutes old. Empty: every admin login shares one throttle, and staging/production log `bff_shared_secret_not_set` at startup |
 | `LOG_LEVEL` / `LOG_JSON` | `INFO` / `true` | JSON lines on stdout |
 | `METRICS_TOKEN` | Random 32+ chars (secret) | Enables `GET /metrics`. Leave empty to disable |
 | `ROUTING_PROVIDER` | `straight_line` (default) or `osrm` | Road-aware route lines (U07). `osrm` needs `ROUTING_URL` of a routing server you run or license |
@@ -63,7 +64,8 @@ Defaults live in `apps/api/app/core/config.py` and `.env.example`. **Empty value
 | `STORAGE_S3_ACCESS_KEY_ID` / `STORAGE_S3_SECRET_ACCESS_KEY` | Secret, scoped to the bucket | Leave empty to use the platform's role or instance credentials |
 | `ATTACHMENT_MAX_BYTES` | `10485760` | Keep the proxy body limit slightly above it |
 | `SESSION_TTL_HOURS_ADMIN` / `_DRIVER`, `SESSION_IDLE_TIMEOUT_HOURS` | 12 / 720 / 72 | |
-| `LOGIN_MAX_FAILED_ATTEMPTS`, `LOGIN_LOCKOUT_MINUTES`, `LOGIN_RATE_LIMIT`, `LOGIN_RATE_WINDOW_SECONDS` | 5, 15, 60, 300 | The per-IP limit covers the whole office (admin logins come from the web server) |
+| `LOGIN_MAX_FAILED_ATTEMPTS`, `LOGIN_LOCKOUT_MINUTES`, `LOGIN_RATE_LIMIT`, `LOGIN_RATE_WINDOW_SECONDS` | 5, 15, 60, 300 | Lockout per account; rate limit per client IP (office users: their signed address when `BFF_SHARED_SECRET` is set, otherwise the web server's, shared by the whole office) |
+| `LOGIN_ACCOUNT_RATE_LIMIT`, `LOGIN_ACCOUNT_RATE_WINDOW_SECONDS` | 20, 300 | Login attempts per phone number from any address |
 | `REDIS_URL` | unset (compose: bundled `redis`) | Redis-compatible store for rate limits shared by all API workers. Use `rediss://` with a password for a managed store outside a private network. If it is unreachable, limits fall back to per-process and `godaily_ratelimit_backend_errors_total` rises; alert on it |
 | `SENSITIVE_RATE_LIMIT`, `SENSITIVE_RATE_WINDOW_SECONDS` | 10, 900 | Per user: password change, 2FA enable/disable, new recovery codes |
 | `DRIVER_APP_MIN_VERSION`, `DRIVER_APP_RECOMMENDED_VERSION` | 0, 0 | Driver app versionCode policy (U44): below the recommended version the app shows an update notice; below the minimum it cannot start a new shift (running shifts continue). See DRIVER_APP_RELEASE.md |
@@ -79,7 +81,9 @@ Defaults live in `apps/api/app/core/config.py` and `.env.example`. **Empty value
 | Variable | Production value | Notes |
 | --- | --- | --- |
 | `API_INTERNAL_URL` | `http://api:8000` (private address) | Server-side only; never exposed to browsers |
-| `SESSION_COOKIE_SECURE` | `true` | Required behind HTTPS (also the default when `NODE_ENV=production`) |
+| `SESSION_COOKIE_SECURE` | `true` | Required behind HTTPS (also the default when `NODE_ENV=production`; compose passes `false` unless `.env` says otherwise) |
+| `BFF_SHARED_SECRET` | Same value as the API | Signs the office user's address for the API's login throttle and audit log |
+| `TRUSTED_PROXY_HOPS` | `1` | Proxies in front of the admin web that append to `X-Forwarded-For` |
 | `MAP_TILE_URL` | HTTPS tile template from your map provider | The OpenStreetMap default is for light use only; a fleet's live map needs a provider (MapTiler, Stadia, Thunderforest…) or its own tile server |
 | `MAP_TILE_ATTRIBUTION`, `MAP_TILE_MAX_ZOOM` | As the provider requires | Attribution is a licence condition |
 
@@ -139,7 +143,8 @@ server {
 server { listen 80; server_name api.example.com admin.example.com; return 301 https://$host$request_uri; }
 ```
 
-- Set `FORWARDED_ALLOW_IPS` on the API to the proxy's address, so audit IPs and the login throttle see real clients.
+- Set `FORWARDED_ALLOW_IPS` on the API to the proxy's address, so the driver app's requests are throttled and audited by the phone's address.
+- Set the same `BFF_SHARED_SECRET` on the API and the admin web, so office users are throttled and audited by their own address. The admin web takes it from the `X-Forwarded-For` the proxy appended (`TRUSTED_PROXY_HOPS` from the right, default 1), so it must sit behind the proxy (compose binds it to `127.0.0.1`).
 - Keep `/docs` off in production (it is, with `APP_ENV=production`).
 - The API sends HSTS in production. Add it at the proxy for the admin hostname too, once HTTPS works everywhere.
 

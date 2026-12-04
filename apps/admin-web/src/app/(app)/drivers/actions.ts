@@ -89,7 +89,13 @@ export async function createDriverAccountAction(
     return { ok: false, fieldErrors: { confirm_password: "كلمتا المرور غير متطابقتين" } };
   }
   try {
-    await api.post(`/drivers/${driverId}/account`, { password });
+    // The staff member confirms with their own password (security audit 2, S2-12).
+    const code = String(formData.get("code") ?? "").trim();
+    await api.post(`/drivers/${driverId}/account`, {
+      password,
+      current_password: String(formData.get("current_password") ?? ""),
+      ...(code ? { code } : {}),
+    });
   } catch (error) {
     return errorToFormState(error);
   }
@@ -107,7 +113,13 @@ export async function resetDriverPasswordAction(
     return { ok: false, fieldErrors: { confirm_password: "كلمتا المرور غير متطابقتين" } };
   }
   try {
-    await api.post(`/drivers/${driverId}/account/reset-password`, { new_password: password });
+    // The staff member confirms with their own password (security audit 2, S2-11).
+    const code = String(formData.get("code") ?? "").trim();
+    await api.post(`/drivers/${driverId}/account/reset-password`, {
+      new_password: password,
+      current_password: String(formData.get("current_password") ?? ""),
+      ...(code ? { code } : {}),
+    });
   } catch (error) {
     return errorToFormState(error);
   }

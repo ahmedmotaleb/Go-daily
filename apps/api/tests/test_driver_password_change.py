@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.permissions import UserRole
-from tests.factories import login_as, make_driver
+from tests.factories import DEFAULT_PASSWORD, login_as, make_driver
 
 STAFF_SET = "Staff-set-pass-77"
 OWN = "Drivers-own-pass-88"
@@ -35,7 +35,9 @@ def test_staff_set_password_must_be_changed_when_enabled(
     _, ops = login_as(client, db, UserRole.OPERATIONS)
     driver = make_driver(db)
     created = client.post(
-        f"/api/v1/drivers/{driver.id}/account", headers=ops, json={"password": STAFF_SET}
+        f"/api/v1/drivers/{driver.id}/account",
+        headers=ops,
+        json={"password": STAFF_SET, "current_password": DEFAULT_PASSWORD},
     )
     assert created.status_code in (200, 201), created.text
     h = _driver_login(client, driver.phone, STAFF_SET)
@@ -58,7 +60,7 @@ def test_staff_set_password_must_be_changed_when_enabled(
     reset = client.post(
         f"/api/v1/drivers/{driver.id}/account/reset-password",
         headers=ops,
-        json={"new_password": STAFF_SET},
+        json={"new_password": STAFF_SET, "current_password": DEFAULT_PASSWORD},
     )
     assert reset.status_code == 200, reset.text
     again = _driver_login(client, driver.phone, STAFF_SET)
@@ -68,7 +70,11 @@ def test_staff_set_password_must_be_changed_when_enabled(
 def test_off_by_default(client: TestClient, db: Session) -> None:
     _, ops = login_as(client, db, UserRole.OPERATIONS)
     driver = make_driver(db)
-    client.post(f"/api/v1/drivers/{driver.id}/account", headers=ops, json={"password": STAFF_SET})
+    client.post(
+        f"/api/v1/drivers/{driver.id}/account",
+        headers=ops,
+        json={"password": STAFF_SET, "current_password": DEFAULT_PASSWORD},
+    )
     h = _driver_login(client, driver.phone, STAFF_SET)
     assert client.get("/api/v1/driver/me", headers=h).json()["must_change_password"] is False
     assert client.post("/api/v1/driver/day-off", headers=h, json={}).status_code == 201

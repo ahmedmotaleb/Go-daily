@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator, model
 
 from app.core.text import normalize_national_id
 from app.models.driver import CompensationMethod, EmploymentStatus
-from app.schemas.common import ORMModel, PhoneMixin, ShortText
+from app.schemas.common import ORMModel, PhoneMixin, ShortText, StrictInput
 from app.schemas.fleet import AssignmentSummary
 from app.services.expiry import ExpiryStatus
 
@@ -37,7 +37,7 @@ class _DriverFields(PhoneMixin):
         return None if isinstance(v, str) and not v.strip() else v
 
 
-class DriverCreate(_DriverFields):
+class DriverCreate(StrictInput, _DriverFields):
     full_name: ShortText
     phone: str
     national_id: str | None = None
@@ -48,7 +48,7 @@ class DriverCreate(_DriverFields):
     notes: Notes | None = None
 
 
-class DriverUpdate(_DriverFields):
+class DriverUpdate(StrictInput, _DriverFields):
     full_name: ShortText | None = None
     phone: str | None = None
     national_id: str | None = None
@@ -83,11 +83,16 @@ class DriverSensitiveOut(BaseModel):
     national_id: str | None
 
 
-class DriverAccountCreate(BaseModel):
+class DriverAccountCreate(StrictInput):
+    """A driver's first app password, confirmed with the staff member's own
+    password (and 2FA code when they use it): security audit 2, S2-12."""
+
     password: str = Field(min_length=1, max_length=256)
+    current_password: str = Field(min_length=1, max_length=256)
+    code: str | None = Field(default=None, max_length=20)
 
 
-class CompensationPlanCreate(BaseModel):
+class CompensationPlanCreate(StrictInput):
     method: CompensationMethod
     fixed_monthly_amount: Amount | None = None
     daily_wage_amount: Amount | None = None
@@ -145,3 +150,12 @@ class CompensationPlanOut(ORMModel):
     effective_to: date | None
     notes: str | None
     created_at: datetime
+
+
+class DriverPasswordReset(StrictInput):
+    """A new app password for a driver, confirmed with the staff member's own
+    password (and 2FA code when they use it): security audit 2, S2-11."""
+
+    new_password: str = Field(min_length=1, max_length=256)
+    current_password: str = Field(min_length=1, max_length=256)
+    code: str | None = Field(default=None, max_length=20)

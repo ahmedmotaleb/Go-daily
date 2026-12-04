@@ -89,6 +89,28 @@ class VehicleLatestPosition(Base):
     heading_deg: Mapped[float | None] = mapped_column(Float)
 
 
+class ShiftTrackSummary(Base):
+    """Stored distance and gap figures of a finished shift's VALID points.
+
+    Derived data only (performance): reports over many shifts read this
+    instead of every raw point. Written when a shift ends and again whenever
+    a late batch adds points to a shift that is no longer active, so it always
+    matches the points; kept after raw points are pruned. Computed with the
+    same rules as track_analysis.summarize() for `max_gap_seconds`.
+    """
+
+    __tablename__ = "shift_track_summaries"
+
+    shift_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("shifts.id"), primary_key=True)
+    max_gap_seconds: Mapped[int] = mapped_column(Integer)
+    points: Mapped[int] = mapped_column(Integer)
+    distance_m: Mapped[float] = mapped_column(Float)
+    first_at: Mapped[datetime | None]
+    last_at: Mapped[datetime | None]
+    inner_gap_seconds: Mapped[int] = mapped_column(Integer)
+    computed_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
 class TrackingEventType(StrEnum):
     TRACKING_STARTED = "TRACKING_STARTED"
     TRACKING_STOPPED = "TRACKING_STOPPED"

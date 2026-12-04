@@ -11,9 +11,11 @@ from app.core.time import local_today
 from app.models.audit import AuditLog
 from app.models.driver import Driver
 from app.models.user import User
-from tests.factories import auth, login_as, make_driver, make_vehicle
+from tests.factories import DEFAULT_PASSWORD, auth, login_as, make_driver, make_vehicle
 
 D = "/api/v1/drivers"
+# Creating an app account is confirmed with the staff member's own password (S2-12).
+ACCOUNT = {"password": "Driver-pass-1", "current_password": DEFAULT_PASSWORD}
 NID = "29001011234567"
 
 
@@ -109,7 +111,7 @@ def test_search_and_status_filters(client: TestClient, db: Session) -> None:
 def test_app_account_lifecycle_and_termination(client: TestClient, db: Session) -> None:
     _, ops = login_as(client, db, UserRole.OPERATIONS)
     driver_id = client.post(D, headers=ops, json=_body()).json()["id"]
-    res = client.post(f"{D}/{driver_id}/account", headers=ops, json={"password": "Driver-pass-1"})
+    res = client.post(f"{D}/{driver_id}/account", headers=ops, json=ACCOUNT)
     assert res.status_code == 201, res.text
     assert res.json()["app_account_active"] is True
     user = db.scalar(select(User).where(User.phone == "01234567890"))
@@ -122,7 +124,7 @@ def test_app_account_lifecycle_and_termination(client: TestClient, db: Session) 
     assert login.status_code == 200
     token = login.json()["access_token"]
 
-    again = client.post(f"{D}/{driver_id}/account", headers=ops, json={"password": "Driver-pass-1"})
+    again = client.post(f"{D}/{driver_id}/account", headers=ops, json=ACCOUNT)
     assert again.status_code == 409
 
     vehicle = make_vehicle(db)
@@ -150,7 +152,7 @@ def test_app_account_lifecycle_and_termination(client: TestClient, db: Session) 
 def test_profile_changes_sync_to_app_account(client: TestClient, db: Session) -> None:
     _, ops = login_as(client, db, UserRole.OPERATIONS)
     driver_id = client.post(D, headers=ops, json=_body(national_id=None)).json()["id"]
-    client.post(f"{D}/{driver_id}/account", headers=ops, json={"password": "Driver-pass-1"})
+    client.post(f"{D}/{driver_id}/account", headers=ops, json=ACCOUNT)
     client.patch(
         f"{D}/{driver_id}", headers=ops, json={"full_name": "محمود علي", "phone": "01234567899"}
     )
@@ -240,5 +242,5 @@ def test_compensation_validation_per_method(client: TestClient, db: Session) -> 
 def test_inactive_status_blocks_new_account(client: TestClient, db: Session) -> None:
     _, ops = login_as(client, db, UserRole.OPERATIONS)
     driver = make_driver(db, employment_status="SUSPENDED")
-    res = client.post(f"{D}/{driver.id}/account", headers=ops, json={"password": "Driver-pass-1"})
+    res = client.post(f"{D}/{driver.id}/account", headers=ops, json=ACCOUNT)
     assert res.status_code == 422
