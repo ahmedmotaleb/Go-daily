@@ -8,8 +8,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
 
-from app.api.deps import DbSession, require_permissions
+from app.api.deps import CurrentSession, DbSession, require_permissions
 from app.api.presenters import assignment_out, driver_out
+from app.api.routes.auth import limit_sensitive_action
 from app.api.routes.vehicles import SECTION_PERMISSIONS, TimelineItemOut
 from app.core.permissions import Permission, has_permission
 from app.core.time import local_today
@@ -23,12 +24,12 @@ from app.schemas.driver import (
     DriverAccountCreate,
     DriverCreate,
     DriverOut,
+    DriverPasswordReset,
     DriverSensitiveOut,
     DriverUpdate,
 )
-from app.schemas.user import PasswordReset
 from app.services import assignments as assignments_service
-from app.services import driver_timeline
+from app.services import driver_timeline, reauth
 from app.services import drivers as drivers_service
 
 router = APIRouter(prefix="/drivers", tags=["drivers"])
@@ -108,8 +109,22 @@ def create_driver_account(
 
 @router.post("/{driver_id}/account/reset-password", response_model=Message)
 def reset_driver_account_password(
-    driver_id: uuid.UUID, body: PasswordReset, actor: Writer, db: DbSession
+    driver_id: uuid.UUID,
+    body: DriverPasswordReset,
+    actor: Writer,
+    session: CurrentSession,
+    db: DbSession,
 ) -> Message:
+    # Whoever sets a driver's password must prove it is really them, every time
+    # (security audit 2, S2-11): guesses are rate-limited and failures audited.
+    limit_sensitive_action(actor)
+    reauth.confirm(
+        db,
+        session=session,
+        password=body.current_password,
+        code=body.code,
+        error_field="current_password",
+    )
     drivers_service.reset_app_password(
         db, actor=actor, driver_id=driver_id, password=body.new_password
     )

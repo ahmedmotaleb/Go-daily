@@ -46,14 +46,22 @@ def require_for_amount(session: AuthSession, amount: Decimal) -> None:
         require(session)
 
 
-def confirm(db: Session, *, session: AuthSession, password: str, code: str | None) -> None:
+def confirm(
+    db: Session,
+    *,
+    session: AuthSession,
+    password: str,
+    code: str | None,
+    error_field: str = "password",
+) -> None:
+    """Check the password (and 2FA code); `error_field` names the password form field."""
     user = session.user
     if not verify_password(user.password_hash, password):
         audit.record(
             db, action="auth.reauth.failed", actor=user, entity_type="user", entity_id=user.id
         )
         db.commit()
-        raise field_error("password", "كلمة المرور غير صحيحة")
+        raise field_error(error_field, "كلمة المرور غير صحيحة")
     if two_factor.enabled(user) and two_factor.check_code(db, user, code or "") is None:
         audit.record(
             db, action="auth.reauth.failed", actor=user, entity_type="user", entity_id=user.id

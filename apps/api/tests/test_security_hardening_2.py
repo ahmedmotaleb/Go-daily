@@ -575,3 +575,45 @@ def test_voids_outside_a_finalized_period_still_work(client: TestClient, db: Ses
         f"{API}/expenses/{created.json()['id']}/void", headers=h, json={"reason": "خطأ"}
     )
     assert res.status_code == 200, res.text
+
+
+# --- S2-11: resetting a driver's password needs the staff member's own password --------
+
+
+def _reset(client: TestClient, h: dict[str, str], driver_id: object, **body: object) -> Any:
+    return client.post(
+        f"{API}/drivers/{driver_id}/account/reset-password",
+        headers=h,
+        json={"new_password": "Driver-new-pass-77", **body},
+    )
+
+
+def test_driver_password_reset_needs_the_staff_members_password(
+    client: TestClient, db: Session
+) -> None:
+    from tests.factories import DEFAULT_PASSWORD, login
+
+    driver, driver_user, _, _ = make_driver_account(client, db)
+    _, ops = login_as(client, db, UserRole.OPERATIONS)
+
+    missing = _reset(client, ops, driver.id)
+    assert missing.status_code == 422, missing.text
+
+    wrong = _reset(client, ops, driver.id, current_password="not-my-password")
+    assert wrong.status_code == 422, wrong.text
+    assert wrong.json()["error"]["details"]["fields"][0]["loc"] == ["current_password"]
+    # The driver's password did not change.
+    assert login(client, driver_user)
+
+    ok = _reset(client, ops, driver.id, current_password=DEFAULT_PASSWORD)
+    assert ok.status_code == 200, ok.text
+
+
+def test_driver_password_reset_attempts_are_rate_limited(client: TestClient, db: Session) -> None:
+    driver, _, _, _ = make_driver_account(client, db)
+    _, ops = login_as(client, db, UserRole.OPERATIONS)
+    codes = [
+        _reset(client, ops, driver.id, current_password="guess").status_code for _ in range(12)
+    ]
+    assert codes[0] == 422
+    assert codes[-1] == 429, codes

@@ -88,7 +88,7 @@ sensitive_limiter = ratelimit.build(
 )
 
 
-def _limit_user(user: User) -> None:
+def limit_sensitive_action(user: User) -> None:
     retry_after = sensitive_limiter.hit(f"user:{user.id}")
     if retry_after is not None:
         raise TooManyRequests(
@@ -135,13 +135,13 @@ def twofa_setup(user: StaffUser, db: DbSession) -> TwoFactorSetupOut:
 
 @router.post("/2fa/enable", response_model=RecoveryCodesOut)
 def twofa_enable(body: TwoFactorCodeIn, user: StaffUser, db: DbSession) -> RecoveryCodesOut:
-    _limit_user(user)
+    limit_sensitive_action(user)
     return RecoveryCodesOut(recovery_codes=two_factor.enable(db, user=user, code=body.code))
 
 
 @router.post("/2fa/disable", response_model=Message)
 def twofa_disable(body: TwoFactorReauthIn, user: StaffUser, db: DbSession) -> Message:
-    _limit_user(user)
+    limit_sensitive_action(user)
     two_factor.disable(db, user=user, password=body.password, code=body.code)
     return Message(message="تم إيقاف التحقق بخطوتين")
 
@@ -150,7 +150,7 @@ def twofa_disable(body: TwoFactorReauthIn, user: StaffUser, db: DbSession) -> Me
 def twofa_recovery_codes(
     body: TwoFactorReauthIn, user: StaffUser, db: DbSession
 ) -> RecoveryCodesOut:
-    _limit_user(user)
+    limit_sensitive_action(user)
     codes = two_factor.regenerate_codes(db, user=user, password=body.password, code=body.code)
     return RecoveryCodesOut(recovery_codes=codes)
 
@@ -174,14 +174,14 @@ class ReauthIn(StrictInput):
 @router.post("/reauth", response_model=Message)
 def reauthenticate(body: ReauthIn, session: CurrentSession, db: DbSession) -> Message:
     """U35: confirm the password (and 2FA code) before a sensitive action."""
-    _limit_user(session.user)
+    limit_sensitive_action(session.user)
     reauth.confirm(db, session=session, password=body.password, code=body.code)
     return Message(message="تم التأكيد")
 
 
 @router.post("/change-password", response_model=Message, status_code=status.HTTP_200_OK)
 def change_password(body: ChangePasswordRequest, session: CurrentSession, db: DbSession) -> Message:
-    _limit_user(session.user)
+    limit_sensitive_action(session.user)
     auth_service.change_password(
         db,
         session=session,

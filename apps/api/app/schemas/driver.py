@@ -145,3 +145,12 @@ class CompensationPlanOut(ORMModel):
     effective_to: date | None
     notes: str | None
     created_at: datetime
+
+
+class DriverPasswordReset(StrictInput):
+    """A new app password for a driver, confirmed with the staff member's own
+    password (and 2FA code when they use it): security audit 2, S2-11."""
+
+    new_password: str = Field(min_length=1, max_length=256)
+    current_password: str = Field(min_length=1, max_length=256)
+    code: str | None = Field(default=None, max_length=20)

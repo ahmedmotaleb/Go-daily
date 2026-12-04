@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.permissions import UserRole
-from tests.factories import login_as, make_driver
+from tests.factories import DEFAULT_PASSWORD, login_as, make_driver
 
 STAFF_SET = "Staff-set-pass-77"
 OWN = "Drivers-own-pass-88"
@@ -58,7 +58,7 @@ def test_staff_set_password_must_be_changed_when_enabled(
     reset = client.post(
         f"/api/v1/drivers/{driver.id}/account/reset-password",
         headers=ops,
-        json={"new_password": STAFF_SET},
+        json={"new_password": STAFF_SET, "current_password": DEFAULT_PASSWORD},
     )
     assert reset.status_code == 200, reset.text
     again = _driver_login(client, driver.phone, STAFF_SET)
