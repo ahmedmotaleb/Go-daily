@@ -397,3 +397,17 @@ def test_prune_gps_refuses_a_non_positive_retention(days: str) -> None:
     with pytest.raises(SystemExit) as exc:
         build_parser().parse_args(["prune-gps", "--older-than-days", days])
     assert exc.value.code == 2
+
+
+# --- S2-9: production refuses a wildcard CORS origin -----------------------------------
+
+
+def test_production_refuses_a_wildcard_cors_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setattr(settings, "data_encryption_key", SecretStr("x" * 44))
+    monkeypatch.setattr(settings, "database_url", "postgresql+psycopg://app:s3cret@db/godaily")
+    monkeypatch.setattr(settings, "cors_origins", "https://admin.example.com,*")
+    assert any("CORS_ORIGINS" in p and "*" in p for p in settings.environment_problems())
+    monkeypatch.setattr(settings, "cors_origins", "https://admin.example.com")
+    assert settings.environment_problems() == []

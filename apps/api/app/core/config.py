@@ -275,6 +275,11 @@ class Settings(BaseSettings):
             problems.append("DATA_ENCRYPTION_KEY is not set")
         if any(o.startswith("http://") for o in self.cors_origin_list):
             problems.append("CORS_ORIGINS contains a plain http origin")
+        if "*" in self.cors_origin_list:
+            # With credentials allowed, Starlette answers a wildcard by echoing
+            # any origin (security audit 2, S2-9). The browser never calls the
+            # API directly, so it needs no CORS origin at all.
+            problems.append("CORS_ORIGINS contains the wildcard *")
         return problems
 
 
