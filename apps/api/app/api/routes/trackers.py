@@ -75,6 +75,33 @@ class RawEventOut(BaseModel):
     reason_ar: str | None
 
 
+def _too_large() -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+        content={"error": {"code": "payload_too_large", "message": "الطلب أكبر من المسموح"}},
+    )
+
+
+async def read_capped(request: Request, limit: int) -> bytes | None:
+    """The body, or None once it is larger than `limit` (security audit 2, S2-4).
+
+    The webhook is reachable without a session, so a large body is refused from
+    its Content-Length, and a body without one is read only up to the limit,
+    never buffered whole first.
+    """
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > limit:
+        return None
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 @router.post("/{provider}/events", response_model=IngestOut)
 async def receive_events(
     provider: str, request: Request, db: DbSession
@@ -89,9 +116,9 @@ async def receive_events(
                 }
             },
         )
-    body = await request.body()
-    if len(body) > MAX_BODY:
-        raise ValidationFailed("الطلب أكبر من المسموح", code="payload_too_large")
+    body = await read_capped(request, MAX_BODY)
+    if body is None:
+        return _too_large()
     if not service.signature_ok(body, request.headers.get("x-godaily-signature")):
         return JSONResponse(
             status_code=status.HTTP_401_UNAUTHORIZED,

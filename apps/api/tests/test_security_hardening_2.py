@@ -6,6 +6,8 @@ Each test failed before its fix. The finding ids (S2-…) match
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import uuid
 from datetime import timedelta
 from decimal import Decimal
@@ -13,8 +15,10 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.permissions import UserRole
 from app.core.time import local_today, utcnow
 from app.models.driver import CompensationMethod
@@ -294,3 +298,49 @@ def test_driver_app_inputs_still_ignore_unknown_fields(client: TestClient, db: S
         json={"events": [_tracking_event(shift_id, added_in_a_later_app=1)]},
     )
     assert res.status_code == 200, res.text
+
+
+# --- S2-4: the tracker webhook refuses an oversized body before reading it -------------
+
+
+@pytest.fixture()
+def tracker_secret(monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setattr(get_settings(), "tracker_webhook_secret", SecretStr("s2-secret"))
+    return "s2-secret"
+
+
+def test_webhook_refuses_a_declared_oversized_body(client: TestClient, tracker_secret: str) -> None:
+    from app.api.routes.trackers import MAX_BODY
+
+    body = b"{" + b" " * (MAX_BODY + 10) + b"}"
+    sig = hmac.new(tracker_secret.encode(), body, hashlib.sha256).hexdigest()
+    res = client.post(
+        f"{API}/trackers/generic/events",
+        content=body,
+        headers={"x-godaily-signature": f"sha256={sig}", "content-type": "application/json"},
+    )
+    assert res.status_code == 413, res.text
+    assert res.json()["error"]["code"] == "payload_too_large"
+
+
+def test_webhook_body_is_read_with_a_cap() -> None:
+    import asyncio
+
+    from app.api.routes.trackers import read_capped
+
+    class _Request:
+        def __init__(self, chunks: list[bytes]) -> None:
+            self.headers: dict[str, str] = {}
+            self._chunks = chunks
+            self.read = 0
+
+        async def stream(self) -> Any:
+            for c in self._chunks:
+                self.read += len(c)
+                yield c
+
+    req = _Request([b"a" * 100] * 1000)
+    assert asyncio.run(read_capped(req, 250)) is None  # type: ignore[arg-type]
+    assert req.read <= 300  # stopped soon after the cap, not after 100 KB
+    ok = _Request([b"ab", b"cd"])
+    assert asyncio.run(read_capped(ok, 250)) == b"abcd"  # type: ignore[arg-type]
