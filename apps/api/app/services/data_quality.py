@@ -83,14 +83,15 @@ def _closeouts_missing(db: Session, now: datetime) -> Check:
         Shift.ended_at >= now - LOOKBACK,
         ~has,
     )
-    rows = db.scalars(stmt.order_by(Shift.ended_at.desc())).all()
-    c.count = len(rows)
+    # Count in the database and load only the examples shown (performance).
+    c.count = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.order_by(Shift.ended_at.desc()).limit(SAMPLE)).all()
     c.examples = [
         Example(
             f"{s.vehicle.internal_code} — {s.driver.full_name} — {_day(s.ended_at)}",
             f"/shifts/{s.id}",
         )
-        for s in rows[:SAMPLE]
+        for s in rows
     ]
     return c
 
@@ -106,14 +107,14 @@ def _fuel_without_odometer(db: Session, now: datetime) -> Check:
         FuelTransaction.status.in_((RecordStatus.SUBMITTED, RecordStatus.APPROVED)),
         FuelTransaction.occurred_at >= now - LOOKBACK,
     )
-    rows = db.scalars(stmt.order_by(FuelTransaction.occurred_at.desc())).all()
-    c.count = len(rows)
+    c.count = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.order_by(FuelTransaction.occurred_at.desc()).limit(SAMPLE)).all()
     c.examples = [
         Example(
             f"{t.vehicle.internal_code} — {t.fuel_type.name_ar} — {_day(t.occurred_at)}",
             f"/finance/fuel/{t.id}",
         )
-        for t in rows[:SAMPLE]
+        for t in rows
     ]
     return c
 
@@ -128,11 +129,11 @@ def _revenue_unreviewed(db: Session, now: datetime) -> Check:
         RevenueEntry.status == RecordStatus.SUBMITTED,
         RevenueEntry.occurred_on <= (local_today() - timedelta(days=3)),
     )
-    rows = db.scalars(stmt.order_by(RevenueEntry.occurred_on)).all()
-    c.count = len(rows)
+    c.count = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.order_by(RevenueEntry.occurred_on).limit(SAMPLE)).all()
     c.examples = [
         Example(f"{r.vehicle.internal_code} — {r.occurred_on}", f"/finance/revenue/{r.id}")
-        for r in rows[:SAMPLE]
+        for r in rows
     ]
     return c
 

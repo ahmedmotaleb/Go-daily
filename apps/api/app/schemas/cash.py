@@ -11,6 +11,7 @@ from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 
 from app.models.cash import MaintenanceKind
 from app.models.finance import RecordSource, RecordStatus
+from app.schemas.common import StrictInput
 from app.schemas.finance import ClientEntryId, Money, MoneyOrZero, Notes, Odometer, Reason
 from app.schemas.shift import PersonRef, VehicleRef
 
@@ -28,12 +29,12 @@ class DayOffIn(BaseModel):
     note: ShortNote | None = None
 
 
-class StaffDayOffIn(DayOffIn):
+class StaffDayOffIn(StrictInput, DayOffIn):
     driver_id: uuid.UUID
     day: date
 
 
-class CancelIn(BaseModel):
+class CancelIn(StrictInput):
     reason: ShortNote | None = None
 
 
@@ -136,18 +137,18 @@ class CloseoutOut(BaseModel):
     void_reason: str | None
 
 
-class StaffCloseoutIn(CloseoutIn):
+class StaffCloseoutIn(StrictInput, CloseoutIn):
     """Office entry on the driver's behalf (paper close-out, or after a void)."""
 
 
-class VoidIn(BaseModel):
+class VoidIn(StrictInput):
     reason: Reason
 
 
 # --- Collections ----------------------------------------------------------------
 
 
-class CollectionIn(BaseModel):
+class CollectionIn(StrictInput):
     driver_id: uuid.UUID
     closeout_id: uuid.UUID | None = None
     amount: Money

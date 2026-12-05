@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.permissions import UserRole
 from app.core.time import local_day_bounds_utc, local_today
+from app.models.exceptions import ExceptionLabel, ExceptionSeverity, OperationalException
 from app.models.finance import (
     Expense,
     FuelTransaction,
@@ -314,3 +315,28 @@ def test_daily_operations_shows_gps_km_only_with_tracking_read(
     assert (
         "gps_km" in client.get("/api/v1/reports/daily_operations", headers=op, params=params).text
     )
+
+
+def test_exceptions_report_lists_info_cases(client: TestClient, db: Session) -> None:
+    """U27 added the INFO severity; the report used to fail on such a case."""
+    vehicle = make_vehicle(db)
+    db.add(
+        OperationalException(
+            rule_code="PERF_INFO",
+            severity=ExceptionSeverity.INFO,
+            label=ExceptionLabel.REVIEW_REQUIRED,
+            summary="حالة للعلم",
+            evidence={},
+            occurred_at=local_day_bounds_utc(local_today())[0] + timedelta(hours=9),
+            vehicle_id=vehicle.id,
+            dedupe_key=f"info:{uuid.uuid4()}",
+        )
+    )
+    db.commit()
+    _, h = login_as(client, db, UserRole.SUPER_ADMIN)
+    day = local_today().isoformat()
+    res = client.get(
+        "/api/v1/reports/exceptions", params={"date_from": day, "date_to": day}, headers=h
+    )
+    assert res.status_code == 200, res.text
+    assert "للعلم" in res.text

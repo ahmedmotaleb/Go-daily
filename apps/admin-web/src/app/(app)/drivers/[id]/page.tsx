@@ -256,6 +256,21 @@ export default async function DriverDetailPage({
                         autoComplete="new-password"
                         required
                       />
+                      <TextField
+                        name="current_password"
+                        label="كلمة مرورك أنت"
+                        hint="للتأكد من هويتك قبل إنشاء حساب السائق"
+                        type="password"
+                        autoComplete="current-password"
+                        required
+                      />
+                      <TextField
+                        name="code"
+                        label="رمز التحقق بخطوتين"
+                        hint="فقط إن كان التحقق بخطوتين مفعّلًا لحسابك"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                      />
                     </ActionForm>
                   ) : (
                     <p className="text-sm text-ink-muted">لا يمكن إنشاء حساب لسائق غير نشط.</p>
@@ -313,6 +328,21 @@ export default async function DriverDetailPage({
                               type="password"
                               autoComplete="new-password"
                               required
+                            />
+                            <TextField
+                              name="current_password"
+                              label="كلمة مرورك أنت"
+                              hint="للتأكد من هويتك قبل تغيير كلمة مرور السائق"
+                              type="password"
+                              autoComplete="current-password"
+                              required
+                            />
+                            <TextField
+                              name="code"
+                              label="رمز التحقق بخطوتين"
+                              hint="فقط إن كان التحقق بخطوتين مفعّلًا لحسابك"
+                              inputMode="numeric"
+                              autoComplete="one-time-code"
                             />
                           </ActionForm>
                         </div>

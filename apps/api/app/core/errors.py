@@ -17,6 +17,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DataError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core import monitoring
@@ -107,11 +108,13 @@ def register_error_handlers(app: FastAPI) -> None:
             }
             for err in exc.errors()
         ]
+        # A rule on the whole body (loc ["body"]) belongs to no single field, so a
+        # form cannot show it next to one: it becomes the message itself.
+        whole = [f["msg"] for f in fields if len(f["loc"]) <= 1 and f["msg"]]
+        message = " · ".join(dict.fromkeys(whole)) if whole else "البيانات المدخلة غير صحيحة"
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            content=jsonable_encoder(
-                _error_body("validation_error", "البيانات المدخلة غير صحيحة", {"fields": fields})
-            ),
+            content=jsonable_encoder(_error_body("validation_error", message, {"fields": fields})),
         )
 
     @app.exception_handler(StarletteHTTPException)
@@ -125,6 +128,30 @@ def register_error_handlers(app: FastAPI) -> None:
             content=_error_body(code, message),
             headers=getattr(exc, "headers", None),
         )
+
+    @app.exception_handler(DataError)
+    async def _data_error(request: Request, exc: DataError) -> JSONResponse:
+        # A value the database cannot store: a NUL character in text, a number
+        # outside its column's range, an invalid escape in JSON. It is the
+        # client's input, so a 422 (security audit 2, S2-2), never a 500. The
+        # SQL and the value stay out of the response and the log.
+        rid = request.scope.get("godaily.request_id")
+        logger.warning(
+            "invalid_value_for_database",
+            extra={
+                "path": request.url.path,
+                "request_id": rid,
+                "sqlstate": getattr(exc.orig, "sqlstate", None),
+            },
+        )
+        response = JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content=_error_body(
+                "invalid_value", "قيمة غير مقبولة في البيانات المدخلة (رمز أو رقم خارج المسموح)"
+            ),
+        )
+        security_headers(response)
+        return response
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
@@ -164,14 +191,20 @@ _ARABIC: dict[str, str] = {
     "datetime_parsing": "تاريخ ووقت غير صحيحين",
     "timezone_aware": "الوقت يجب أن يتضمن المنطقة الزمنية",
     "uuid_parsing": "معرّف غير صحيح",
+    "uuid_type": "معرّف غير صحيح",
     "enum": "اختر قيمة من القائمة",
     "literal_error": "اختر قيمة من القائمة",
     "bool_parsing": "قيمة غير صحيحة",
+    "extra_forbidden": "حقل غير معروف",
 }
 
 
 def arabic_message(err: Any) -> str:
     """The Arabic message for a Pydantic error; our own messages are kept as written."""
+    if err.get("type") == "value_error" and (err.get("ctx") or {}).get("error") is not None:
+        # Our own validators raise ValueError with an Arabic message; Pydantic
+        # would prefix it with an English "Value error, ".
+        return str(err["ctx"]["error"])
     template = _ARABIC.get(str(err.get("type")))
     if template is None:
         return str(err.get("msg", ""))

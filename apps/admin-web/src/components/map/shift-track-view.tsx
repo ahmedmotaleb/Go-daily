@@ -4,6 +4,7 @@ import { Pause, Play } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { formatDateTime, formatNumber } from "@/lib/format";
+import { splitTrack } from "@/lib/track-replay";
 import type { ShiftTrack } from "@/lib/types";
 import { GpsQualityPanel } from "./gps-quality-panel";
 import { MapView } from "./map-view";
@@ -20,6 +21,8 @@ const QUALITY_LABELS: Record<string, string> = {
 export function ShiftTrackView({ tiles, track }: { tiles: TileConfig; track: ShiftTrack }) {
   const valid = useMemo(() => track.points.filter((p) => p.q === "VALID"), [track.points]);
   const path = useMemo<LatLng[]>(() => valid.map((p) => ({ lat: p.lat, lng: p.lng })), [valid]);
+  // Never join across a GPS gap: the vehicle's movement there was not recorded.
+  const split = useMemo(() => splitTrack(track.points, track.gaps), [track.points, track.gaps]);
   const [index, setIndex] = useState(valid.length ? valid.length - 1 : 0);
   const [playing, setPlaying] = useState(false);
 
@@ -132,7 +135,14 @@ export function ShiftTrackView({ tiles, track }: { tiles: TileConfig; track: Shi
 
       <MapView
         tiles={tiles}
-        polylines={[{ id: "track", points: path, tone: "track" }]}
+        polylines={[
+          ...split.segments.map((points, i) => ({
+            id: `seg-${i}`,
+            points,
+            tone: "track" as const,
+          })),
+          ...split.gaps.map((points, i) => ({ id: `gap-${i}`, points, tone: "gap" as const })),
+        ]}
         markers={markers}
         fitTo={path}
         height={440}

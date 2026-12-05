@@ -10,13 +10,14 @@ from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 
 from app.models.operations import OperationKind
 from app.models.shift import SessionStatus, ShiftSource, ShiftStatus
+from app.schemas.common import StrictInput
 
 Odometer = Annotated[int, Field(ge=0, le=5_000_000)]
 Notes = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
 
 
-class ShiftCreate(BaseModel):
+class ShiftCreate(StrictInput):
     driver_id: uuid.UUID
     vehicle_id: uuid.UUID
     planned_start_at: AwareDatetime | None = None
@@ -31,7 +32,7 @@ class ShiftCreate(BaseModel):
     assignment_override_reason: Reason | None = None
 
 
-class ShiftUpdate(BaseModel):
+class ShiftUpdate(StrictInput):
     planned_start_at: AwareDatetime | None = None
     planned_end_at: AwareDatetime | None = None
     planned_operation_type_id: uuid.UUID | None = None
@@ -39,7 +40,7 @@ class ShiftUpdate(BaseModel):
     notes: Notes | None = None
 
 
-class ShiftStart(BaseModel):
+class ShiftStart(StrictInput):
     start_odometer_km: Odometer
     started_at: AwareDatetime | None = None
     assignment_override_reason: Reason | None = None
@@ -48,23 +49,23 @@ class ShiftStart(BaseModel):
     route_id: uuid.UUID | None = None
 
 
-class ShiftEnd(BaseModel):
+class ShiftEnd(StrictInput):
     end_odometer_km: Odometer
     ended_at: AwareDatetime | None = None
     notes: Notes | None = None
 
 
-class ShiftCancel(BaseModel):
+class ShiftCancel(StrictInput):
     reason: Reason
 
 
-class OdometerCorrection(BaseModel):
+class OdometerCorrection(StrictInput):
     start_odometer_km: Odometer | None = None
     end_odometer_km: Odometer | None = None
     reason: Reason
 
 
-class SessionStart(BaseModel):
+class SessionStart(StrictInput):
     operation_type_id: uuid.UUID
     route_id: uuid.UUID | None = None
     started_at: AwareDatetime | None = None
@@ -72,13 +73,13 @@ class SessionStart(BaseModel):
     notes: Notes | None = None
 
 
-class SessionEnd(BaseModel):
+class SessionEnd(StrictInput):
     ended_at: AwareDatetime | None = None
     end_odometer_km: Odometer | None = None
     notes: Notes | None = None
 
 
-class SessionCancel(BaseModel):
+class SessionCancel(StrictInput):
     reason: Reason
 
 

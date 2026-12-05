@@ -8,6 +8,7 @@ import { errorToFormState, formValues } from "@/lib/form-state";
 import type { FormState } from "@/lib/forms";
 import { compact, decimal, int, text } from "@/lib/parse";
 import type { Route } from "@/lib/types";
+import { routeFormErrors } from "@/lib/route-fields";
 
 function stop(formData: FormData, prefix: string) {
   return compact({
@@ -65,13 +66,19 @@ function routeValues(formData: FormData) {
   };
 }
 
+/** errorToFormState with the API's stop error names mapped onto the route form's inputs. */
+function routeErrorState(error: unknown, values: Record<string, string>): FormState {
+  const state = errorToFormState(error, values);
+  return { ...state, fieldErrors: routeFormErrors(state.fieldErrors) };
+}
+
 export async function createRouteAction(_: FormState, formData: FormData): Promise<FormState> {
   const values = routeValues(formData);
   let route: Route;
   try {
     route = await api.post<Route>("/routes", routeBody(formData));
   } catch (error) {
-    return errorToFormState(error, values);
+    return routeErrorState(error, values);
   }
   revalidatePath("/operations");
   redirect(`/operations/routes/${route.id}?notice=created`);
@@ -88,7 +95,7 @@ export async function updateRouteAction(
   try {
     await api.patch<Route>(`/routes/${routeId}`, body);
   } catch (error) {
-    return errorToFormState(error, values);
+    return routeErrorState(error, values);
   }
   revalidatePath("/operations");
   revalidatePath(`/operations/routes/${routeId}`);

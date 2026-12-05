@@ -14,6 +14,17 @@ class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class StrictInput(BaseModel):
+    """A request body from the admin web: an unknown field is a 422, not ignored.
+
+    A typo or a field the server does not know (for example `is_admin`) must
+    not be silently dropped (security audit 2, S2-3). Driver-app bodies stay
+    lenient so a newer app can send a field before the server knows it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class Page[T](BaseModel):
     items: list[T]
     total: int

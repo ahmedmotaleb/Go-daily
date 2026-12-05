@@ -313,7 +313,9 @@ def _finalized_overlap(
 
 
 def create_draft(db: Session, *, actor: User, data: SettlementCreate) -> DriverSettlement:
-    if db.get(Driver, data.driver_id) is None:
+    # Locking the driver serialises drafts per driver, so two requests at once
+    # cannot both pass the open-draft check below and create overlapping drafts.
+    if db.scalar(select(Driver.id).where(Driver.id == data.driver_id).with_for_update()) is None:
         raise field_error("driver_id", "السائق غير موجود")
     if _finalized_overlap(db, data.driver_id, data.period_start, data.period_end):
         raise field_error(
@@ -395,6 +397,9 @@ def finalize(db: Session, *, actor: User, settlement_id: uuid.UUID) -> DriverSet
     settlement = get(db, settlement_id, lock=True)
     if settlement.status is not SettlementStatus.REVIEWED:
         raise ConflictError("راجع التسوية قبل اعتمادها", code="invalid_state")
+    # Manual ledger entries lock the driver before their open-period check, so
+    # none can land inside this period while it is being finalized.
+    driver_ledger.lock_driver(db, settlement.driver_id)
     if get_settings().settlement_require_separate_finalizer and (
         settlement.reviewed_by_id == actor.id
     ):

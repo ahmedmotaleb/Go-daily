@@ -13,7 +13,7 @@ from enum import StrEnum
 
 from app.core.config import Settings
 from app.models.shift import Shift, ShiftStatus
-from app.services.track_analysis import TrackPoint, find_gaps, recorded_distance_m
+from app.services.track_analysis import TrackPoint, TrackStats, gap_seconds, summarize
 
 
 class ReconciliationStatus(StrEnum):
@@ -48,6 +48,13 @@ class Reconciliation:
 
 def reconcile(shift: Shift, track: list[TrackPoint], settings: Settings) -> Reconciliation:
     """Compare a shift's odometer distance with its GPS distance (valid points only)."""
+    return reconcile_stats(
+        shift, summarize(track, max_gap_seconds=settings.gps_gap_seconds), settings
+    )
+
+
+def reconcile_stats(shift: Shift, track: TrackStats, settings: Settings) -> Reconciliation:
+    """reconcile() from a track summary (bulk callers compute it in SQL)."""
     s = settings
     out = Reconciliation(
         status=ReconciliationStatus.NOT_COMPLETED,
@@ -72,18 +79,18 @@ def reconcile(shift: Shift, track: list[TrackPoint], settings: Settings) -> Reco
         return out
     total = (shift.ended_at - shift.started_at).total_seconds()
     if total > 0:
-        gaps = find_gaps(
+        gaps = gap_seconds(
             track,
             window_start=shift.started_at,
             window_end=shift.ended_at,
             max_gap_seconds=s.gps_gap_seconds,
         )
-        out.gps_coverage_pct = round(100 * (1 - sum(g.seconds for g in gaps) / total), 1)
-    out.gps_km = round(recorded_distance_m(track, max_gap_seconds=s.gps_gap_seconds) / 1000, 2)
+        out.gps_coverage_pct = round(100 * (1 - gaps / total), 1)
+    out.gps_km = round(track.distance_m / 1000, 2)
 
     if out.odometer_km is None:
         out.missing.append("ODOMETER")
-    if len(track) < 2 or (out.gps_coverage_pct or 0) < s.exception_odometer_min_gps_coverage_pct:
+    if track.points < 2 or (out.gps_coverage_pct or 0) < s.exception_odometer_min_gps_coverage_pct:
         out.missing.append("GPS")
     if out.odometer_km is not None:
         diff = out.odometer_km - out.gps_km
