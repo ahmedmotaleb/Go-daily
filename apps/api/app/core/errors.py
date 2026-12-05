@@ -108,11 +108,13 @@ def register_error_handlers(app: FastAPI) -> None:
             }
             for err in exc.errors()
         ]
+        # A rule on the whole body (loc ["body"]) belongs to no single field, so a
+        # form cannot show it next to one: it becomes the message itself.
+        whole = [f["msg"] for f in fields if len(f["loc"]) <= 1 and f["msg"]]
+        message = " · ".join(dict.fromkeys(whole)) if whole else "البيانات المدخلة غير صحيحة"
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            content=jsonable_encoder(
-                _error_body("validation_error", "البيانات المدخلة غير صحيحة", {"fields": fields})
-            ),
+            content=jsonable_encoder(_error_body("validation_error", message, {"fields": fields})),
         )
 
     @app.exception_handler(StarletteHTTPException)
@@ -189,6 +191,7 @@ _ARABIC: dict[str, str] = {
     "datetime_parsing": "تاريخ ووقت غير صحيحين",
     "timezone_aware": "الوقت يجب أن يتضمن المنطقة الزمنية",
     "uuid_parsing": "معرّف غير صحيح",
+    "uuid_type": "معرّف غير صحيح",
     "enum": "اختر قيمة من القائمة",
     "literal_error": "اختر قيمة من القائمة",
     "bool_parsing": "قيمة غير صحيحة",
@@ -198,6 +201,10 @@ _ARABIC: dict[str, str] = {
 
 def arabic_message(err: Any) -> str:
     """The Arabic message for a Pydantic error; our own messages are kept as written."""
+    if err.get("type") == "value_error" and (err.get("ctx") or {}).get("error") is not None:
+        # Our own validators raise ValueError with an Arabic message; Pydantic
+        # would prefix it with an English "Value error, ".
+        return str(err["ctx"]["error"])
     template = _ARABIC.get(str(err.get("type")))
     if template is None:
         return str(err.get("msg", ""))
