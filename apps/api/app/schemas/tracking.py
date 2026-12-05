@@ -48,7 +48,7 @@ class PointBatchIn(BaseModel):
 
 class RejectedPoint(BaseModel):
     client_point_id: uuid.UUID
-    reason: Literal["outside_shift", "future_timestamp"]
+    reason: Literal["outside_shift", "future_timestamp", "invalid_location"]
 
 
 class PointBatchResult(BaseModel):

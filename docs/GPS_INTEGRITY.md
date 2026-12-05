@@ -13,6 +13,7 @@ Go Daily records evidence when tracking is interrupted or GPS data looks unusual
 | Late submission | Server: `received_at − recorded_at` per point | `gps_points` |
 | Out-of-shift submission | Server refuses points recorded outside the shift window | `gps_upload_batches.rejected_outside_shift` and the time range. **The locations are not stored**, not even as evidence |
 | Future timestamps | Server refuses points stamped in the future | `gps_upload_batches.rejected_future`, `future_max_seconds` |
+| Null-island fix | Server refuses points at exactly (0, 0) with reason `invalid_location` (the app also drops them) | Counted in `gps_upload_batches.rejected`; the point is not stored |
 | Phone clock offset | Each batch carries the phone's clock (`device.device_time`) | `gps_upload_batches.device_time` vs `received_at` |
 | Batches going back in time | Range of each batch's in-shift points, in arrival order | `gps_upload_batches.first_recorded_at`, `last_recorded_at` |
 

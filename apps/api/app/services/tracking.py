@@ -117,10 +117,16 @@ class _Partition:
 def _partition(
     data: PointBatchIn, window_start: datetime, window_end: datetime, now: datetime
 ) -> _Partition:
-    """Split points into rejected (future / outside the shift) and storable candidates."""
+    """Split points into rejected ((0, 0) / future / outside the shift) and storable candidates."""
     out = _Partition()
     for p in data.points:
-        if p.recorded_at > now + WINDOW_TOLERANCE:
+        if p.latitude == 0 and p.longitude == 0:
+            # "Null island": a receiver's placeholder, never a real position. Stored
+            # as VALID it would also mark every real point after it as a jump.
+            out.rejected.append(
+                RejectedPoint(client_point_id=p.client_point_id, reason="invalid_location")
+            )
+        elif p.recorded_at > now + WINDOW_TOLERANCE:
             out.rejected.append(
                 RejectedPoint(client_point_id=p.client_point_id, reason="future_timestamp")
             )
