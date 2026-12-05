@@ -107,6 +107,7 @@ Run these from the server's scheduler (cron, systemd timer or the hosting platfo
 | `python -m app.cli prune-gps` | daily | Deletes raw GPS points of finished shifts older than `GPS_RETENTION_DAYS`, and removes coordinates from closed review cases older than that. |
 | `python -m app.cli prune-idempotency` | daily | Deletes expired idempotency records. |
 | `python -m app.cli refresh-track-summaries` | once after upgrading to migration 0037, and again after changing `GPS_GAP_SECONDS` (safe to repeat) | Stores the GPS distance and gap summary of every ended shift that has none (or has one computed under another `GPS_GAP_SECONDS`), so reports and profitability stop reading raw points. |
+| `python -m app.cli regrade-gps [--dry-run]` | once after upgrading past the G1 GPS change, after `refresh-track-summaries`, before the next `prune-gps` (safe to repeat) | Grades the GPS points of every shift that still has them with the current impossible-jump rule (`GPS_JUMP_CONFIRM_POINTS`), so shifts where one wrong first fix turned the real track into jumps get their distance back. `--dry-run` writes nothing and prints how many shifts and points would change and the GPS km before and after, with the largest changes. The real run locks and commits one shift at a time, re-detects route events for the affected times and rewrites ended shifts' stored summaries. |
 
 With Docker: `docker compose run --rm api python -m app.cli detect-exceptions`.
 

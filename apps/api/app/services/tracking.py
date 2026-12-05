@@ -951,3 +951,150 @@ def gps_distance_km(db: Session, shift_ids: list[uuid.UUID]) -> dict[uuid.UUID, 
     """Distance from consecutive VALID points per shift (gaps are not bridged)."""
     stats = track_stats(db, shift_ids, max_gap_seconds=get_settings().gps_gap_seconds)
     return {sid: st.distance_m / 1000 for sid, st in stats.items()}
+
+
+@dataclass(frozen=True)
+class ShiftRegrade:
+    shift_id: uuid.UUID
+    started_at: datetime | None
+    points_to_valid: int
+    points_to_jump: int
+    km_before: float
+    km_after: float
+
+
+@dataclass
+class RegradeReport:
+    dry_run: bool
+    shifts_checked: int = 0
+    changed: list[ShiftRegrade] = field(default_factory=list)
+
+    @property
+    def points_to_valid(self) -> int:
+        return sum(c.points_to_valid for c in self.changed)
+
+    @property
+    def points_to_jump(self) -> int:
+        return sum(c.points_to_jump for c in self.changed)
+
+    @property
+    def km_before(self) -> float:
+        return sum(c.km_before for c in self.changed)
+
+    @property
+    def km_after(self) -> float:
+        return sum(c.km_after for c in self.changed)
+
+    @property
+    def km_delta(self) -> float:
+        return self.km_after - self.km_before
+
+
+def regrade_shifts(db: Session, *, dry_run: bool, batch_size: int = 100) -> RegradeReport:
+    """Grade every shift that still has GPS points with the current rule (G1).
+
+    For shifts stored before the G1 change: one wrong first fix could have left
+    the real track graded as impossible jumps. Each shift is graded as one
+    time-ordered track (`gps_grading.grade_speed`), exactly as ingest now does.
+
+    `dry_run` reads only and reports what would change (rolled back, no locks
+    kept). Otherwise each changed shift is updated under `FOR UPDATE` on its row
+    (a GPS batch for it waits), its route events are re-detected for the
+    affected times, an ended shift's stored summary is rewritten, and an active
+    shift's live position is refreshed, one commit per shift. Shifts whose raw
+    points were pruned are skipped: their stored figures are kept. Safe to repeat.
+    """
+    s = get_settings()
+    gap = s.gps_gap_seconds
+    report = RegradeReport(dry_run=dry_run)
+    has_points = select(GpsPoint.id).where(GpsPoint.shift_id == Shift.id).exists()
+    after: uuid.UUID | None = None
+    while True:
+        page = select(Shift.id).where(has_points).order_by(Shift.id).limit(batch_size)
+        if after is not None:
+            page = page.where(Shift.id > after)
+        ids = list(db.scalars(page))
+        if not ids:
+            break
+        after = ids[-1]
+        for sid in ids:
+            change = _regrade_one(db, sid, dry_run=dry_run, gap=gap)
+            report.shifts_checked += 1
+            if change is not None:
+                report.changed.append(change)
+    if dry_run:
+        db.rollback()
+    return report
+
+
+def _regrade_one(
+    db: Session, shift_id: uuid.UUID, *, dry_run: bool, gap: int
+) -> ShiftRegrade | None:
+    s = get_settings()
+    # Columns only: a dry run over every shift keeps no ORM objects around.
+    lock = select(Shift.status, Shift.started_at).where(Shift.id == shift_id)
+    if not dry_run:
+        lock = lock.with_for_update(of=Shift)
+    shift = db.execute(lock).first()
+    if shift is None:
+        return None
+    rows = db.execute(
+        select(
+            GpsPoint.id,
+            GpsPoint.recorded_at,
+            GpsPoint.latitude,
+            GpsPoint.longitude,
+            GpsPoint.quality,
+        )
+        .where(GpsPoint.shift_id == shift_id, GpsPoint.quality.in_(_GRADED))
+        .order_by(GpsPoint.recorded_at, GpsPoint.id)
+    ).all()
+    grades = grade_after(
+        None,
+        0,
+        [GradePoint(r.recorded_at, r.latitude, r.longitude) for r in rows],
+        max_speed_kmh=s.gps_max_speed_kmh,
+        confirm_points=s.gps_jump_confirm_points,
+    )[0]
+    to_valid = [
+        r for r, ok in zip(rows, grades, strict=True) if ok and r.quality is not PointQuality.VALID
+    ]
+    to_jump = [
+        r for r, ok in zip(rows, grades, strict=True) if not ok and r.quality is PointQuality.VALID
+    ]
+    if not to_valid and not to_jump:
+        if not dry_run:
+            db.commit()  # release the row lock
+        return None
+
+    def km(points: list[Any]) -> float:
+        track = [TrackPoint(r.recorded_at, r.latitude, r.longitude) for r in points]
+        return recorded_distance_m(track, max_gap_seconds=gap) / 1000
+
+    change = ShiftRegrade(
+        shift_id=shift_id,
+        started_at=shift.started_at,
+        points_to_valid=len(to_valid),
+        points_to_jump=len(to_jump),
+        km_before=km([r for r in rows if r.quality is PointQuality.VALID]),
+        km_after=km([r for r, ok in zip(rows, grades, strict=True) if ok]),
+    )
+    if dry_run:
+        return change
+    for points, quality in (
+        (to_valid, PointQuality.VALID),
+        (to_jump, PointQuality.IMPLAUSIBLE_SPEED),
+    ):
+        if points:
+            db.execute(
+                update(GpsPoint)
+                .where(GpsPoint.id.in_([r.id for r in points]))
+                .values(quality=quality)
+            )
+    _refresh_derived(db, shift_id, [{"recorded_at": r.recorded_at} for r in to_valid + to_jump])
+    if shift.status is ShiftStatus.ACTIVE:
+        _refresh_latest_after_regrade(db, shift_id)
+    else:
+        store_track_summary(db, shift_id)
+    db.commit()
+    return change
