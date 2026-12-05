@@ -1,21 +1,39 @@
 import type { LatLng } from "@/components/map/types";
 import type { ShiftTrack } from "@/lib/types";
 
-/** Points further apart than this (seconds) are not joined: the gap is drawn separately. */
+/**
+ * Fallback only, when the server's gap list is not passed: points further apart
+ * than this (seconds) are not joined. The server's threshold is GPS_GAP_SECONDS.
+ */
 export const GAP_SECONDS = 300;
 
 type Point = ShiftTrack["points"][number];
+type Gap = Pick<ShiftTrack["gaps"][number], "start" | "end">;
 
-/** Valid points split at gaps: solid segments for the path, dotted links for each gap. */
-export function splitTrack(points: Point[]): { segments: LatLng[][]; gaps: LatLng[][] } {
+/**
+ * Valid points split at gaps: solid segments for the path, dotted links for each gap.
+ * With `serverGaps` (the track's `gaps`), the split follows exactly the gaps the
+ * server measured, so the map always agrees with the gap list and the distance.
+ */
+export function splitTrack(
+  points: Point[],
+  serverGaps?: Gap[],
+): { segments: LatLng[][]; gaps: LatLng[][] } {
   const valid = points.filter((p) => p.q === "VALID");
+  const legKeys = serverGaps
+    ? new Set(serverGaps.map((g) => `${Date.parse(g.start)}|${Date.parse(g.end)}`))
+    : null;
+  const isGap = (a: Point, b: Point) =>
+    legKeys
+      ? legKeys.has(`${Date.parse(a.t)}|${Date.parse(b.t)}`)
+      : (Date.parse(b.t) - Date.parse(a.t)) / 1000 > GAP_SECONDS;
   const segments: LatLng[][] = [];
   const gaps: LatLng[][] = [];
   let current: LatLng[] = [];
   let prev: Point | null = null;
   for (const p of valid) {
     const here = { lat: p.lat, lng: p.lng };
-    if (prev && (Date.parse(p.t) - Date.parse(prev.t)) / 1000 > GAP_SECONDS) {
+    if (prev && isGap(prev, p)) {
       if (current.length > 1) segments.push(current);
       gaps.push([{ lat: prev.lat, lng: prev.lng }, here]);
       current = [];
