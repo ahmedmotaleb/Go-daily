@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import any_, bindparam, delete, select, text
+from sqlalchemy import any_, bindparam, delete, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
@@ -44,6 +44,7 @@ from app.schemas.tracking import (
     TrackPointOut,
 )
 from app.services import gps_quality, odometer_reconciliation, route_events, school_runs
+from app.services.gps_grading import GradePoint, grade_after
 from app.services.track_analysis import (
     TrackPoint,
     TrackStats,
@@ -73,12 +74,14 @@ def _own_tracked_shift(
     db: Session, driver: Driver, shift_id: uuid.UUID, *, lock: bool = False
 ) -> Shift:
     if lock:
-        # Shared lock: ending the shift (FOR UPDATE) waits for this batch and
-        # vice versa, so the stored track summary always includes it.
+        # FOR NO KEY UPDATE: batches of one shift run one at a time (re-grading
+        # rewrites earlier points), and ending the shift (FOR UPDATE) waits for
+        # a batch and vice versa, so the stored track summary always includes
+        # it. Foreign-key checks (FOR KEY SHARE) on the shift are not blocked.
         shift = db.scalar(
             select(Shift)
             .where(Shift.id == shift_id)
-            .with_for_update(read=True, of=Shift)
+            .with_for_update(key_share=True, of=Shift)
             .execution_options(populate_existing=True)
         )
     else:
@@ -236,10 +239,21 @@ def ingest_points(db: Session, *, driver: Driver, data: PointBatchIn) -> PointBa
         )
         inserted_ids = {r[0] for r in result}
 
-    _refresh_derived(db, shift.id, [r for r in rows if r["id"] in inserted_ids])
-    if inserted_ids and shift.status is not ShiftStatus.ACTIVE:
+    regraded = _regrade(db, shift.id, inserted_ids) if inserted_ids else {}
+    for r in rows:
+        if r["id"] in regraded:
+            r["quality"] = regraded[r["id"]][1]
+    _refresh_derived(
+        db,
+        shift.id,
+        [r for r in rows if r["id"] in inserted_ids]
+        + [{"recorded_at": at} for at, _ in regraded.values()],
+    )
+    if (inserted_ids or regraded) and shift.status is not ShiftStatus.ACTIVE:
         # A late batch for an ended shift: keep its stored summary exact.
         store_track_summary(db, shift.id)
+    if regraded:
+        _refresh_latest_after_regrade(db, shift.id)
 
     newest = next(
         (
@@ -282,6 +296,137 @@ def ingest_points(db: Session, *, driver: Driver, data: PointBatchIn) -> PointBa
         duplicates=len(rows) - accepted,
         rejected=rejected,
     )
+
+
+_GRADED = (PointQuality.VALID, PointQuality.IMPLAUSIBLE_SPEED)
+
+
+def _regrade(
+    db: Session, shift_id: uuid.UUID, inserted: set[uuid.UUID]
+) -> dict[uuid.UUID, tuple[datetime, PointQuality]]:
+    """Grade the shift's speed-checked points again, as one time-ordered track.
+
+    Only VALID and IMPLAUSIBLE_SPEED points take part (mock and low-accuracy
+    points never anchor the speed check). Returns the points whose grade
+    changed, already updated: {id: (recorded_at, new quality)}.
+
+    The usual batch only adds points after everything stored. Then grading
+    resumes from the last stored VALID point (the VALID points are exactly the
+    current segment), so a long shift is not read again on every batch;
+    `grade_after` gives the same grades as a full replay. A batch that fills
+    in earlier times replays the whole shift.
+    """
+    s = get_settings()
+    graded = GpsPoint.quality.in_(_GRADED)
+    new_first = db.scalar(
+        select(func.min(GpsPoint.recorded_at)).where(GpsPoint.id.in_(inserted), graded)
+    )
+    if new_first is None:
+        return {}
+    stored = (GpsPoint.shift_id == shift_id) & graded & GpsPoint.id.not_in(inserted)
+    appended = not db.scalar(
+        select(GpsPoint.id).where(stored, GpsPoint.recorded_at >= new_first).limit(1)
+    )
+    cols = (GpsPoint.id, GpsPoint.recorded_at, GpsPoint.latitude, GpsPoint.longitude)
+    anchor = None
+    anchor_len = 0
+    window = select(*cols, GpsPoint.quality).where(GpsPoint.shift_id == shift_id, graded)
+    if appended:
+        anchor = db.execute(
+            select(*cols)
+            .where(stored, GpsPoint.quality == PointQuality.VALID)
+            .order_by(GpsPoint.recorded_at.desc(), GpsPoint.id.desc())
+            .limit(1)
+        ).first()
+        if anchor is not None:
+            window = window.where(
+                tuple_(GpsPoint.recorded_at, GpsPoint.id) > tuple_(anchor.recorded_at, anchor.id)
+            )
+    rows = db.execute(window.order_by(GpsPoint.recorded_at, GpsPoint.id)).all()
+    if anchor is not None:
+        # A run inside the window has at most len(rows) points, so the segment
+        # only needs counting up to len(rows) + 1: same decisions, no full scan.
+        capped = (
+            select(GpsPoint.id)
+            .where(stored, GpsPoint.quality == PointQuality.VALID)
+            .limit(len(rows) + 1)
+            .subquery()
+        )
+        anchor_len = db.scalar(select(func.count()).select_from(capped)) or 0
+    grades, prefix_demoted = grade_after(
+        GradePoint(anchor.recorded_at, anchor.latitude, anchor.longitude) if anchor else None,
+        anchor_len,
+        [GradePoint(r.recorded_at, r.latitude, r.longitude) for r in rows],
+        max_speed_kmh=s.gps_max_speed_kmh,
+        confirm_points=s.gps_jump_confirm_points,
+    )
+    changed: dict[uuid.UUID, tuple[datetime, PointQuality]] = {}
+    for r, ok in zip(rows, grades, strict=True):
+        quality = PointQuality.VALID if ok else PointQuality.IMPLAUSIBLE_SPEED
+        if quality is not r.quality:
+            changed[r.id] = (r.recorded_at, quality)
+    for quality in _GRADED:
+        ids = [i for i, (_, q) in changed.items() if q is quality]
+        if ids:
+            db.execute(update(GpsPoint).where(GpsPoint.id.in_(ids)).values(quality=quality))
+    if prefix_demoted and anchor is not None:
+        # The stored segment was overruled by the new run: it becomes jumps.
+        demoted = db.execute(
+            update(GpsPoint)
+            .where(
+                stored,
+                GpsPoint.quality == PointQuality.VALID,
+                tuple_(GpsPoint.recorded_at, GpsPoint.id) <= tuple_(anchor.recorded_at, anchor.id),
+            )
+            .values(quality=PointQuality.IMPLAUSIBLE_SPEED)
+            .returning(GpsPoint.id, GpsPoint.recorded_at)
+        ).all()
+        for d in demoted:
+            changed[d.id] = (d.recorded_at, PointQuality.IMPLAUSIBLE_SPEED)
+    return changed
+
+
+def _refresh_latest_after_regrade(db: Session, shift_id: uuid.UUID) -> None:
+    """Keep the vehicle's latest position on a point that counts after re-grading.
+
+    A point just graded as a jump stops being the latest position; points that
+    just became VALID can be newer than the current one.
+    """
+    latest = db.scalar(
+        select(VehicleLatestPosition).where(VehicleLatestPosition.shift_id == shift_id)
+    )
+    if latest is not None:
+        quality = db.scalar(select(GpsPoint.quality).where(GpsPoint.id == latest.point_id))
+        if quality is PointQuality.IMPLAUSIBLE_SPEED:
+            db.delete(latest)
+            db.flush()
+    newest = db.execute(
+        select(GpsPoint)
+        .where(
+            GpsPoint.shift_id == shift_id,
+            GpsPoint.quality.in_([PointQuality.VALID, PointQuality.LOW_ACCURACY]),
+        )
+        .order_by(GpsPoint.recorded_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if newest is not None:
+        # Upsert: only moves the position forward in time, as for any batch.
+        _update_latest(
+            db,
+            {
+                "vehicle_id": newest.vehicle_id,
+                "shift_id": newest.shift_id,
+                "driver_id": newest.driver_id,
+                "id": newest.id,
+                "recorded_at": newest.recorded_at,
+                "received_at": newest.received_at,
+                "latitude": newest.latitude,
+                "longitude": newest.longitude,
+                "accuracy_m": newest.accuracy_m,
+                "speed_mps": newest.speed_mps,
+                "heading_deg": newest.heading_deg,
+            },
+        )
 
 
 def _update_latest(db: Session, row: dict[str, Any]) -> None:

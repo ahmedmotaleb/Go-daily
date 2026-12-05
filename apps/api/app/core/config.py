@@ -129,6 +129,10 @@ class Settings(BaseSettings):
     # GPS tracking (see docs/ARCHITECTURE.md -> Tracking).
     gps_max_accuracy_m: float = 100.0
     gps_max_speed_kmh: float = 200.0
+    # A run of at least this many points that agree with one another (and
+    # outnumber the track before it) overrules that earlier track: the earlier
+    # points become impossible jumps instead (G1, app/services/gps_grading.py).
+    gps_jump_confirm_points: int = Field(default=3, ge=2, le=50)
     gps_gap_seconds: int = 300
     gps_stop_min_seconds: int = 180
     gps_stop_radius_m: float = 60.0

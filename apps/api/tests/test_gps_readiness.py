@@ -14,6 +14,7 @@ from app.core.geo import haversine_m
 from app.core.permissions import UserRole
 from app.core.time import utcnow
 from app.models.tracking import GpsPoint, PointQuality
+from app.services.gps_grading import GradePoint, grade_speed
 from app.services.track_analysis import TrackPoint, recorded_distance_m
 from tests.factories import login_as, make_driver_account
 
@@ -157,3 +158,126 @@ def test_known_route_distances() -> None:
         TrackPoint(p.recorded_at + timedelta(minutes=10), p.latitude, p.longitude) for p in pts[10:]
     ]
     assert abs(recorded_distance_m(holed, max_gap_seconds=300) - 1900) < 10
+
+
+def _qualities(db: Session, shift_id: str) -> list[PointQuality]:
+    return list(
+        db.scalars(
+            select(GpsPoint.quality)
+            .where(GpsPoint.shift_id == shift_id)
+            .order_by(GpsPoint.recorded_at)
+        ).all()
+    )
+
+
+def _real(t0: datetime, n: int, start: int = 0) -> list[dict[str, object]]:
+    return [
+        _point(
+            t0 + timedelta(seconds=15 + 10 * (start + i)), BASE[0] + 0.0009 * (start + i), BASE[1]
+        )
+        for i in range(n)
+    ]
+
+
+def _real_km(n: int) -> float:
+    return haversine_m(BASE[0], BASE[1], BASE[0] + 0.0009 * (n - 1), BASE[1]) / 1000
+
+
+def _end(client: TestClient, staff: dict[str, str], shift_id: str, at: datetime) -> None:
+    res = client.post(
+        f"/api/v1/shifts/{shift_id}/end",
+        headers=staff,
+        json={"end_odometer_km": 50_006, "ended_at": at.isoformat()},
+    )
+    assert res.status_code == 200, res.text
+
+
+def test_a_wrong_first_fix_does_not_erase_the_shift_distance(
+    client: TestClient, db: Session
+) -> None:
+    """G1: one wrong first fix (33 km off, claimed 8 m accuracy) used to turn the
+    following real points into "impossible jumps" and the shift read 0.8 km."""
+    t0 = utcnow() - timedelta(minutes=20)
+    h, staff, shift = _shift(client, db, t0)
+    outlier = _point(t0 + timedelta(seconds=5), BASE[0] + 0.3, BASE[1])
+    assert _upload(client, h, shift["id"], [outlier]).json()["accepted"] == 1
+    assert _upload(client, h, shift["id"], _real(t0, 60)).json()["accepted"] == 60
+    assert (
+        _qualities(db, shift["id"]) == [PointQuality.IMPLAUSIBLE_SPEED] + [PointQuality.VALID] * 60
+    )
+    _end(client, staff, shift["id"], t0 + timedelta(seconds=700))
+    body = client.get(f"/api/v1/shifts/{shift['id']}/track", headers=staff).json()
+    assert abs(body["gps_distance_km"] - _real_km(60)) < 0.01
+
+
+def test_arrival_order_does_not_change_the_grading(client: TestClient, db: Session) -> None:
+    t0 = utcnow() - timedelta(minutes=20)
+    h, _, shift = _shift(client, db, t0)
+    # The real track arrives first; the earlier wrong fix arrives last.
+    assert _upload(client, h, shift["id"], _real(t0, 30)).json()["accepted"] == 30
+    outlier = _point(t0 + timedelta(seconds=5), BASE[0] + 0.3, BASE[1])
+    assert _upload(client, h, shift["id"], [outlier]).json()["accepted"] == 1
+    assert (
+        _qualities(db, shift["id"]) == [PointQuality.IMPLAUSIBLE_SPEED] + [PointQuality.VALID] * 30
+    )
+
+
+def test_a_late_batch_that_regrades_points_rewrites_the_stored_summary(
+    client: TestClient, db: Session
+) -> None:
+    t0 = utcnow() - timedelta(minutes=20)
+    h, staff, shift = _shift(client, db, t0)
+    outlier = _point(t0 + timedelta(seconds=5), BASE[0] + 0.3, BASE[1])
+    # Only two real points so far: not yet enough to overrule the first fix.
+    _upload(client, h, shift["id"], [outlier, *_real(t0, 2)])
+    _end(client, staff, shift["id"], t0 + timedelta(seconds=700))
+    before = client.get(f"/api/v1/shifts/{shift['id']}/track", headers=staff).json()
+    assert before["gps_distance_km"] == 0
+    # The phone's queued points arrive after the shift ended.
+    assert _upload(client, h, shift["id"], _real(t0, 38, start=2)).json()["accepted"] == 38
+    assert (
+        _qualities(db, shift["id"]) == [PointQuality.IMPLAUSIBLE_SPEED] + [PointQuality.VALID] * 40
+    )
+    after = client.get(f"/api/v1/shifts/{shift['id']}/track", headers=staff).json()
+    assert abs(after["gps_distance_km"] - _real_km(40)) < 0.01
+
+
+def test_the_live_position_follows_the_regraded_track(client: TestClient, db: Session) -> None:
+    t0 = utcnow() - timedelta(minutes=20)
+    h, staff, shift = _shift(client, db, t0)
+    real = _real(t0, 6)
+    outlier = _point(t0 + timedelta(seconds=5), BASE[0] + 0.3, BASE[1])
+    _upload(client, h, shift["id"], [outlier])
+    _upload(client, h, shift["id"], real[4:])  # newest real points: still "jumps"
+    _upload(client, h, shift["id"], real[:4])  # the middle arrives last and confirms them
+    assert (
+        _qualities(db, shift["id"]) == [PointQuality.IMPLAUSIBLE_SPEED] + [PointQuality.VALID] * 6
+    )
+    live = client.get("/api/v1/tracking/live", headers=staff).json()
+    mine = next(x for x in live if x["shift_id"] == shift["id"])
+    assert (mine["latitude"], mine["longitude"]) == (real[-1]["latitude"], real[-1]["longitude"])
+
+
+def test_batch_by_batch_grades_equal_a_full_replay(client: TestClient, db: Session) -> None:
+    """The ingest fast path (resume after the last VALID point) must store the
+    same grades as grading the whole shift at once."""
+    t0 = utcnow() - timedelta(minutes=30)
+    h, _, shift = _shift(client, db, t0)
+    pts = _real(t0, 80)
+    for i in (0, 7, 8, 30, 55, 56, 57):  # wrong fixes, alone and in small clusters
+        pts[i] = {**pts[i], "latitude": BASE[0] + 0.3}
+    for k in range(0, 80, 10):
+        assert _upload(client, h, shift["id"], pts[k : k + 10]).status_code == 200
+    rows = db.execute(
+        select(GpsPoint.recorded_at, GpsPoint.latitude, GpsPoint.longitude, GpsPoint.quality)
+        .where(GpsPoint.shift_id == shift["id"])
+        .order_by(GpsPoint.recorded_at, GpsPoint.id)
+    ).all()
+    full = grade_speed(
+        [GradePoint(r.recorded_at, r.latitude, r.longitude) for r in rows],
+        max_speed_kmh=200,
+        confirm_points=3,
+    )
+    assert [r.quality is PointQuality.VALID for r in rows] == full
+    # The real track won; every wrong fix is a jump.
+    assert [r.quality for r in rows].count(PointQuality.IMPLAUSIBLE_SPEED) == 7
