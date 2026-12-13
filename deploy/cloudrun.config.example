@@ -1,0 +1,40 @@
+# Go Daily on Google Cloud Run: settings for scripts/deploy-cloudrun.sh.
+# Copy to deploy/cloudrun.config (ignored by git) and fill in. No secrets here:
+# the script generates them and keeps them in Secret Manager.
+
+PROJECT=your-gcp-project-id
+# Pick the region with the best latency from Cairo, e.g. europe-west1 or me-central1.
+REGION=europe-west1
+# staging until the release gate is signed (docs/PRODUCTION_RELEASE_GATE.md).
+APP_ENV=staging
+# Name prefix of every resource (services, jobs, secrets, accounts).
+PREFIX=godaily
+
+# Cloud SQL machine (1 vCPU, 3.75 GB is enough for a small fleet).
+SQL_TIER=db-custom-1-3840
+
+# API instances. Keep MAX=1 until REDIS_URL is set: login rate limits are
+# otherwise counted per instance. MIN=1 avoids cold starts while drivers track.
+API_MIN_INSTANCES=1
+API_MAX_INSTANCES=1
+WEB_MIN_INSTANCES=0
+WEB_MAX_INSTANCES=3
+
+# Your own admin domain once mapped (https://admin.example.com); empty = the
+# run.app address. It becomes the API's CORS_ORIGINS.
+WEB_URL_OVERRIDE=
+
+# Map tiles with a production licence (release gate 13).
+MAP_TILE_URL=
+MAP_TILE_ATTRIBUTION=
+
+# Optional YAML files with more settings (KEY: "value" per line), e.g.
+# TWOFA_ENFORCE: "true", REDIS_URL: "...", NOTIFICATION_CHANNELS: "...".
+API_EXTRA_ENV_FILE=
+WEB_EXTRA_ENV_FILE=
+
+# docker (local, needs BuildKit) or cloudbuild (builds in Google Cloud).
+BUILDER=docker
+
+# GitHub repository allowed to deploy (github-setup and the deploy workflow).
+GITHUB_REPO=ahmedmotaleb/Go-daily
