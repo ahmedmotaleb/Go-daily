@@ -13,7 +13,14 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.permissions import UserRole
-from app.core.storage import LocalStorage, S3Storage, StorageError, sniff_content_type
+from app.core.storage import (
+    GcsStorage,
+    LocalStorage,
+    S3Storage,
+    StorageError,
+    build_storage,
+    sniff_content_type,
+)
 from app.core.time import utcnow
 from tests.factories import (
     fuel_type_id,
@@ -218,6 +225,102 @@ def test_s3_backend_round_trip_with_private_objects() -> None:
         storage.delete("fuel_transaction/2026/03/abc.jpg")
         with pytest.raises(StorageError):
             storage.get("fuel_transaction/2026/03/abc.jpg")
+
+
+class _FakeGcsBlob:
+    def __init__(self, store: dict[str, tuple[bytes, str]], name: str, fail: Exception | None):
+        self.store, self.name, self.fail = store, name, fail
+
+    def upload_from_string(self, data: bytes, content_type: str) -> None:
+        if self.fail:
+            raise self.fail
+        self.store[self.name] = (data, content_type)
+
+    def download_as_bytes(self) -> bytes:
+        from google.api_core.exceptions import NotFound
+
+        if self.fail:
+            raise self.fail
+        if self.name not in self.store:
+            raise NotFound("no such object")
+        return self.store[self.name][0]
+
+    def delete(self) -> None:
+        from google.api_core.exceptions import NotFound
+
+        if self.name not in self.store:
+            raise NotFound("no such object")
+        del self.store[self.name]
+
+
+class _FakeGcsClient:
+    """The slice of google.cloud.storage.Client that GcsStorage uses."""
+
+    def __init__(self, fail: Exception | None = None) -> None:
+        self.store: dict[str, tuple[bytes, str]] = {}
+        self.buckets: list[str] = []
+        self.fail = fail
+
+    def bucket(self, name: str) -> Any:
+        self.buckets.append(name)
+        client = self
+
+        class _Bucket:
+            def blob(self, blob_name: str) -> _FakeGcsBlob:
+                return _FakeGcsBlob(client.store, blob_name, client.fail)
+
+        return _Bucket()
+
+
+def test_gcs_backend_round_trip_with_prefix_and_validated_keys() -> None:
+    client = _FakeGcsClient()
+    storage = GcsStorage("go-daily-files", client, prefix="/staging/")
+    assert client.buckets == ["go-daily-files"]
+    storage.put("fuel_transaction/2026/03/abc.jpg", JPEG, "image/jpeg")
+    assert client.store["staging/fuel_transaction/2026/03/abc.jpg"] == (JPEG, "image/jpeg")
+    assert storage.get("fuel_transaction/2026/03/abc.jpg") == JPEG
+    storage.delete("fuel_transaction/2026/03/abc.jpg")
+    storage.delete("fuel_transaction/2026/03/abc.jpg")  # already gone: no error
+    with pytest.raises(StorageError, match="not found"):
+        storage.get("fuel_transaction/2026/03/abc.jpg")
+    with pytest.raises(StorageError):
+        storage.put("../escape.jpg", JPEG, "image/jpeg")
+
+
+def test_gcs_backend_errors_become_storage_errors() -> None:
+    from google.api_core.exceptions import Forbidden
+
+    storage = GcsStorage("go-daily-files", _FakeGcsClient(fail=Forbidden("denied")))
+    with pytest.raises(StorageError, match="write failed"):
+        storage.put("expense/2026/03/abc.pdf", PDF, "application/pdf")
+    with pytest.raises(StorageError, match="read failed"):
+        storage.get("expense/2026/03/abc.pdf")
+
+
+def test_build_storage_gcs_uses_platform_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    from google.cloud import storage as gcs
+
+    settings = get_settings().model_copy(
+        update={"storage_backend": "gcs", "storage_gcs_bucket": None}
+    )
+    with pytest.raises(StorageError, match="STORAGE_GCS_BUCKET"):
+        build_storage(settings)
+
+    created: list[_FakeGcsClient] = []
+
+    def fake_client(*args: Any, **kwargs: Any) -> _FakeGcsClient:
+        assert not args and not kwargs  # no key or credentials passed in
+        created.append(_FakeGcsClient())
+        return created[-1]
+
+    monkeypatch.setattr(gcs, "Client", fake_client)
+    settings = settings.model_copy(
+        update={"storage_gcs_bucket": "go-daily-files", "storage_gcs_prefix": "prod"}
+    )
+    storage = build_storage(settings)
+    assert isinstance(storage, GcsStorage)
+    assert storage.name == "gcs" and storage.prefix == "prod/"
+    assert created[0].buckets == ["go-daily-files"]
 
 
 # --- Security audit M5 (runtime L2, L4): attachment permissions, 2FA gate, no ID probing --

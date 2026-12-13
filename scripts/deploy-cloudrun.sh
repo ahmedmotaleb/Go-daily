@@ -4,7 +4,8 @@
 #   API        Cloud Run service   (apps/api, target runtime, port 8000)
 #   Admin web  Cloud Run service   (apps/admin-web, port 3000)
 #   Database   Cloud SQL, PostgreSQL 16, connected through its socket
-#   Receipts   private Cloud Storage bucket, S3-compatible access (HMAC key)
+#   Receipts   private Cloud Storage bucket, reached as the API's own service
+#              account (no key: many organizations forbid service-account keys)
 #   Secrets    Secret Manager; generated here and never printed
 #   Jobs       Cloud Run Jobs (migrations, seed, first admin, scheduled CLI)
 #   Schedules  Cloud Scheduler runs the CLI jobs
@@ -90,8 +91,6 @@ SQL_CONNECTION="$PROJECT:$REGION:$SQL_INSTANCE"
 SECRET_DATABASE_URL="${PREFIX}-database-url"
 SECRET_ENCRYPTION_KEY="${PREFIX}-data-encryption-key"
 SECRET_METRICS_TOKEN="${PREFIX}-metrics-token"
-SECRET_S3_KEY_ID="${PREFIX}-storage-s3-access-key-id"
-SECRET_S3_SECRET="${PREFIX}-storage-s3-secret-access-key"
 SECRET_BOOTSTRAP="${PREFIX}-bootstrap-admin-password"
 
 # Scheduled CLI jobs: name|cron (UTC)|CLI command. Same cadence as DEPLOYMENT.md §9.
@@ -238,14 +237,12 @@ api_env_file() {
     "LOG_JSON=true" \
     "FORWARDED_ALLOW_IPS=*" \
     "CORS_ORIGINS=$(web_url)" \
-    "STORAGE_BACKEND=s3" \
-    "STORAGE_S3_BUCKET=$BUCKET" \
-    "STORAGE_S3_ENDPOINT_URL=https://storage.googleapis.com" \
-    "STORAGE_S3_REGION=auto"
+    "STORAGE_BACKEND=gcs" \
+    "STORAGE_GCS_BUCKET=$BUCKET"
   echo "$TMP_DIR/api-env.yaml"
 }
 
-API_SECRETS="DATABASE_URL=${SECRET_DATABASE_URL}:latest,DATA_ENCRYPTION_KEY=${SECRET_ENCRYPTION_KEY}:latest,METRICS_TOKEN=${SECRET_METRICS_TOKEN}:latest,STORAGE_S3_ACCESS_KEY_ID=${SECRET_S3_KEY_ID}:latest,STORAGE_S3_SECRET_ACCESS_KEY=${SECRET_S3_SECRET}:latest"
+API_SECRETS="DATABASE_URL=${SECRET_DATABASE_URL}:latest,DATA_ENCRYPTION_KEY=${SECRET_ENCRYPTION_KEY}:latest,METRICS_TOKEN=${SECRET_METRICS_TOKEN}:latest"
 
 current_image() {
   local tag="${IMAGE_TAG:-}"
@@ -332,17 +329,6 @@ cmd_setup() {
   run gcloud storage buckets update "gs://$BUCKET" --project="$PROJECT" --versioning
   run gcloud storage buckets add-iam-policy-binding "gs://$BUCKET" \
     --member="serviceAccount:$RUN_SA" --role=roles/storage.objectAdmin >/dev/null
-  if exists gcloud secrets describe "$SECRET_S3_KEY_ID" --project="$PROJECT"; then
-    echo "secret $SECRET_S3_KEY_ID: kept (HMAC key unchanged)" >&2
-  elif [[ "$DRY_RUN" == "1" ]]; then
-    printf '+ gcloud storage hmac create %s (key stored in Secret Manager, not shown)\n' "$RUN_SA" >&2
-  else
-    local key_id key_secret
-    read -r key_secret key_id < <(gcloud storage hmac create "$RUN_SA" --project="$PROJECT" \
-      --format='value(secret,metadata.accessId)')
-    printf '%s' "$key_id" | put_secret_once "$SECRET_S3_KEY_ID"
-    printf '%s' "$key_secret" | put_secret_once "$SECRET_S3_SECRET"
-  fi
 
   log "Application secrets"
   fernet_key | put_secret_once "$SECRET_ENCRYPTION_KEY"

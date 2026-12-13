@@ -10,6 +10,7 @@ dependencies = [
     "cryptography>=43",
     "email-validator>=2.1",
     "fastapi>=0.115",
+    "google-cloud-storage>=2.16",
     "psycopg[binary]>=3.2",
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
@@ -70,7 +71,7 @@ disallow_untyped_calls = false
 
 [[tool.mypy.overrides]]
 # Untyped third-party packages used only behind narrow interfaces.
-module = ["boto3", "boto3.*", "moto", "moto.*"]
+module = ["boto3", "boto3.*", "moto", "moto.*", "google.cloud", "google.cloud.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
