@@ -55,7 +55,8 @@ jobs:
           CLOUDRUN_CONFIG: ${{ vars.CLOUDRUN_CONFIG }}
         run: |
           test -n "$CLOUDRUN_CONFIG" || { echo "Set the CLOUDRUN_CONFIG variable"; exit 1; }
-          printf '%s\n' "$CLOUDRUN_CONFIG" > deploy/cloudrun.config
+          # GitHub's variable editor saves CRLF line endings; drop the \r.
+          printf '%s\n' "$CLOUDRUN_CONFIG" | tr -d '\r' > deploy/cloudrun.config
 
       - name: Build and push images
         run: scripts/deploy-cloudrun.sh build
