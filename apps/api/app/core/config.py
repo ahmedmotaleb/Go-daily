@@ -137,7 +137,7 @@ class Settings(BaseSettings):
 
     # Attachments (receipts, statements, invoices). Objects are private: they
     # are only served through the API after a permission check.
-    storage_backend: Literal["local", "s3"] = "local"
+    storage_backend: Literal["local", "s3", "gcs"] = "local"
     storage_local_root: str = "./var/attachments"
     storage_s3_bucket: str | None = None
     storage_s3_prefix: str = ""
@@ -147,6 +147,9 @@ class Settings(BaseSettings):
     # Leave unset to use the standard AWS credential chain (env, role, profile).
     storage_s3_access_key_id: str | None = None
     storage_s3_secret_access_key: SecretStr | None = None
+    # Google Cloud Storage, signed in with the platform's identity (no key).
+    storage_gcs_bucket: str | None = None
+    storage_gcs_prefix: str = ""
     attachment_max_bytes: int = 10 * 1024 * 1024
 
     # Exception detection (Task 20). Thresholds are review hints, not verdicts.

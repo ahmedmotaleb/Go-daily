@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.permissions import UserRole
-from app.core.time import local_today, utcnow
+from app.core.time import to_local_date, utcnow
 from app.models.exceptions import (
     ExceptionLabel,
     ExceptionSeverity,
@@ -108,7 +108,9 @@ def test_timelines_and_report_follow_the_same_rule(client: TestClient, db: Sessi
     driver_id = cases["money"].driver_id
     _, op = login_as(client, db, UserRole.OPERATIONS)
     _, ac = login_as(client, db, UserRole.ACCOUNTANT)
-    day = local_today().isoformat()
+    # The Cairo day the cases happened on, not today: they are dated an hour ago,
+    # which is still yesterday between 00:00 and 01:00 Cairo time.
+    day = to_local_date(cases["money"].occurred_at).isoformat()
     money_summary = cases["money"].summary
     for url in (
         f"/api/v1/vehicles/{vehicle_id}/timeline",
