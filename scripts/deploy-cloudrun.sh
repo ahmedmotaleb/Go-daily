@@ -45,8 +45,10 @@ DRY_RUN="${DRY_RUN:-0}"
 # --- Configuration --------------------------------------------------------------------
 
 if [[ -f "$CONFIG" ]]; then
+  # Strip carriage returns: a config saved on Windows or pasted into GitHub's
+  # variable editor has CRLF line endings, which would end every value in \r.
   # shellcheck source=/dev/null
-  source "$CONFIG"
+  source <(tr -d '\r' <"$CONFIG")
 elif [[ "$COMMAND" != "" && "$COMMAND" != "help" ]]; then
   echo "Missing $CONFIG: copy deploy/cloudrun.config.example and fill it in." >&2
   exit 2
