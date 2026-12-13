@@ -50,3 +50,5 @@ storage/
 
 # Cloud Run deployment settings (scripts/deploy-cloudrun.sh)
 deploy/cloudrun.config
+# Short-lived credentials written by google-github-actions/auth in CI
+gha-creds-*.json

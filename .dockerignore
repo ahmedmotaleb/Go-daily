@@ -11,3 +11,4 @@
 !.env.example
 apps/driver-android
 docs
+gha-creds-*.json
