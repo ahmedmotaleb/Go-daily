@@ -1,0 +1,74 @@
+# Deploy to Google Cloud Run after CI passes on main (docs/DEPLOY_CLOUD_RUN.md).
+#
+# Off until the repository has these Actions variables (Settings → Secrets and
+# variables → Actions → Variables), printed by `scripts/deploy-cloudrun.sh
+# github-setup`:
+#   GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_DEPLOY_SERVICE_ACCOUNT
+#   CLOUDRUN_CONFIG   the contents of deploy/cloudrun.config
+# No Google key is stored in GitHub: the job signs in with GitHub's short-lived
+# OIDC token through Workload Identity Federation, allowed only for this
+# repository's main branch.
+name: Deploy to Cloud Run
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cloudrun
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Build, migrate and deploy
+    # Only after a green CI run of a push to main (or a manual run), and only
+    # once the repository is configured for it.
+    if: >-
+      vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The commit CI tested, not whatever main points to now.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Deployment settings
+        env:
+          CLOUDRUN_CONFIG: ${{ vars.CLOUDRUN_CONFIG }}
+        run: |
+          test -n "$CLOUDRUN_CONFIG" || { echo "Set the CLOUDRUN_CONFIG variable"; exit 1; }
+          printf '%s\n' "$CLOUDRUN_CONFIG" > deploy/cloudrun.config
+
+      - name: Build and push images
+        run: scripts/deploy-cloudrun.sh build
+
+      - name: Migrate and deploy
+        run: scripts/deploy-cloudrun.sh deploy
+
+      - name: Scheduled jobs on the new image
+        run: scripts/deploy-cloudrun.sh schedule
+
+      - name: Check the API is ready
+        run: |
+          . deploy/cloudrun.config
+          api="$(gcloud run services describe "${PREFIX:-godaily}-api" --project="$PROJECT" \
+            --region="${REGION:-europe-west1}" --format='value(status.url)')"
+          curl -fsS --retry 5 --retry-delay 5 "$api/ready"

@@ -20,6 +20,8 @@
 #   schedule         create or update the scheduled CLI jobs
 #   status           show the deployed addresses
 #   all              setup, build, deploy, seed and schedule
+#   github-setup     one time, after setup: let GitHub Actions deploy on each
+#                    green CI run of main, with no Google key stored in GitHub
 #
 # Configuration: deploy/cloudrun.config (copy deploy/cloudrun.config.example).
 # DRY_RUN=1 prints every gcloud and docker command without running it.
@@ -72,6 +74,7 @@ fi
 : "${MAP_TILE_ATTRIBUTION:=}"
 : "${BUILDER:=docker}"
 : "${SCHEDULER_TIMEZONE:=Etc/UTC}"
+: "${GITHUB_REPO:=}"
 
 REGISTRY="$REGION-docker.pkg.dev/$PROJECT/$PREFIX"
 RUN_SA="${PREFIX}-run@${PROJECT}.iam.gserviceaccount.com"
@@ -462,6 +465,67 @@ cmd_schedule() {
   done
 }
 
+# Keyless deploys from GitHub Actions (.github/workflows/deploy-cloudrun.yml):
+# GitHub's OIDC token is accepted only for GITHUB_REPO's main branch and may
+# act only as the deployer account, which can deploy but not read secrets.
+cmd_github_setup() {
+  require_config
+  require_tools gcloud
+  [[ "$GITHUB_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
+    { echo "Set GITHUB_REPO=owner/repo in $CONFIG" >&2; exit 2; }
+  local number pool provider deployer
+  number="$(project_number)"
+  pool="${PREFIX}-github"
+  provider="projects/$number/locations/global/workloadIdentityPools/$pool/providers/github"
+  deployer="${PREFIX}-deployer@${PROJECT}.iam.gserviceaccount.com"
+
+  log "Workload identity pool for $GITHUB_REPO (main branch only)"
+  exists gcloud iam workload-identity-pools describe "$pool" --location=global --project="$PROJECT" ||
+    run gcloud iam workload-identity-pools create "$pool" --project="$PROJECT" --location=global \
+      --display-name="GitHub Actions"
+  exists gcloud iam workload-identity-pools providers describe github --location=global \
+    --workload-identity-pool="$pool" --project="$PROJECT" ||
+    run gcloud iam workload-identity-pools providers create-oidc github --project="$PROJECT" \
+      --location=global --workload-identity-pool="$pool" \
+      --issuer-uri=https://token.actions.githubusercontent.com \
+      --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
+      --attribute-condition="assertion.repository=='$GITHUB_REPO' && assertion.ref=='refs/heads/main'"
+
+  log "Deployer service account"
+  exists gcloud iam service-accounts describe "$deployer" --project="$PROJECT" ||
+    run gcloud iam service-accounts create "${PREFIX}-deployer" --project="$PROJECT" \
+      --display-name="Go Daily deployer (GitHub Actions)"
+  local role
+  # Deploy services and jobs, push images, manage schedules, read the project
+  # number. No secret access: the services read the secrets, not the deployer.
+  for role in roles/run.admin roles/artifactregistry.writer roles/cloudscheduler.admin roles/browser; do
+    run gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$deployer" \
+      --role="$role" --condition=None >/dev/null
+  done
+  # It deploys services and jobs that run as these two accounts.
+  local sa
+  for sa in "$RUN_SA" "$SCHEDULER_SA"; do
+    run gcloud iam service-accounts add-iam-policy-binding "$sa" --project="$PROJECT" \
+      --member="serviceAccount:$deployer" --role=roles/iam.serviceAccountUser >/dev/null
+  done
+  run gcloud iam service-accounts add-iam-policy-binding "$deployer" --project="$PROJECT" \
+    --role=roles/iam.workloadIdentityUser \
+    --member="principalSet://iam.googleapis.com/projects/$number/locations/global/workloadIdentityPools/$pool/attribute.repository/$GITHUB_REPO" >/dev/null
+
+  cat >&2 <<GHVARS
+
+In GitHub: $GITHUB_REPO → Settings → Secrets and variables → Actions → Variables,
+add three repository variables (none of them is secret):
+
+  GCP_WORKLOAD_IDENTITY_PROVIDER = $provider
+  GCP_DEPLOY_SERVICE_ACCOUNT     = $deployer
+  CLOUDRUN_CONFIG                = the whole contents of $CONFIG
+
+From then on every green CI run on main deploys to Cloud Run
+(Actions → "Deploy to Cloud Run" also has a manual "Run workflow" button).
+GHVARS
+}
+
 cmd_status() {
   require_config
   cat >&2 <<EOF
@@ -472,7 +536,7 @@ Check:      curl -fsS $(api_url)/ready
 EOF
 }
 
-usage() { sed -n '2,32p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 case "$COMMAND" in
   setup) cmd_setup ;;
@@ -483,6 +547,7 @@ case "$COMMAND" in
   bootstrap-admin) cmd_bootstrap_admin ;;
   schedule) cmd_schedule ;;
   status) cmd_status ;;
+  github-setup) cmd_github_setup ;;
   all)
     cmd_setup
     cmd_build

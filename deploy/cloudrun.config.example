@@ -35,3 +35,6 @@ WEB_EXTRA_ENV_FILE=
 
 # docker (local, needs BuildKit) or cloudbuild (builds in Google Cloud).
 BUILDER=docker
+
+# GitHub repository allowed to deploy (github-setup and the deploy workflow).
+GITHUB_REPO=ahmedmotaleb/Go-daily

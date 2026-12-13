@@ -42,8 +42,32 @@ scripts/deploy-cloudrun.sh bootstrap-admin  # first SUPER_ADMIN (asks phone, nam
 | `schedule` | Creates or updates the four scheduled jobs and their triggers. |
 | `bootstrap-admin` | Creates the first `SUPER_ADMIN`, then deletes the temporary password secret and the job, so the password stays nowhere. |
 | `status` | Prints the addresses. |
+| `github-setup` | Once, after the first deployment: lets GitHub Actions deploy (see below). |
 
 **Releasing a new version:** commit, then run `scripts/deploy-cloudrun.sh build`, `deploy` and `schedule` (the scheduled jobs use the new image too). To redeploy a version already built, set `IMAGE_TAG=<commit>`.
+
+## Automatic deploys from GitHub
+
+`.github/workflows/deploy-cloudrun.yml` deploys every commit that passes CI on `main`. It builds, migrates, deploys, updates the scheduled jobs and checks `/ready`. It also has a manual **Run workflow** button.
+
+The workflow signs in to Google with GitHub's short-lived OIDC token through Workload Identity Federation, so no Google key is stored in GitHub. Google accepts that token only from this repository's `main` branch.
+
+The workflow acts as a `godaily-deployer` service account. That account can deploy services and jobs, push images, manage schedules and read the project number. It cannot read secrets: only the running services can.
+
+One-time setup, easiest in **Google Cloud Shell** (it already has `gcloud`, `git` and Docker):
+
+1. Clone the repository there, create `deploy/cloudrun.config` (set `GITHUB_REPO` too), and run the first deployment by hand:
+   ```bash
+   scripts/deploy-cloudrun.sh all
+   scripts/deploy-cloudrun.sh bootstrap-admin
+   ```
+   GitHub never runs `setup` or `bootstrap-admin`: creating the database, secrets and first admin stays a manual step with your own account.
+2. Run `scripts/deploy-cloudrun.sh github-setup`. It prints three values.
+3. In GitHub, go to the repository → **Settings → Secrets and variables → Actions → Variables** and add:
+   - `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_DEPLOY_SERVICE_ACCOUNT`, as printed;
+   - `CLOUDRUN_CONFIG`, the whole contents of `deploy/cloudrun.config` (it holds no secrets).
+
+The workflow does nothing until those variables exist. If a deploy fails for a missing permission, the job log names it. Grant it to the deployer account and use **Re-run**.
 
 ## After the first deployment
 
