@@ -119,10 +119,15 @@ exists() {
   "$@" >/dev/null 2>&1
 }
 
-require_config() {
+require_settings() {
   [[ -n "$PROJECT" ]] || { echo "Set PROJECT in $CONFIG" >&2; exit 2; }
   [[ "$APP_ENV" == "staging" || "$APP_ENV" == "production" ]] ||
     { echo "APP_ENV must be staging or production" >&2; exit 2; }
+}
+
+require_config() {
+  require_settings
+  load_project_number
 }
 
 require_tools() {
@@ -156,12 +161,26 @@ random_token() { openssl rand -base64 48 | tr -d '/+=\n' | cut -c1-40; }
 # Fernet key: urlsafe base64 of 32 random bytes.
 fernet_key() { openssl rand 32 | base64 | tr '+/' '-_' | tr -d '\n'; }
 
-project_number() {
+# Looked up once, in the main shell, so a failure stops the script. Inside
+# "$(...)" a failed lookup would only produce a broken URL (e.g. in CORS_ORIGINS).
+PROJECT_NUMBER=""
+load_project_number() {
+  [[ -n "$PROJECT_NUMBER" ]] && return 0
   if [[ "$DRY_RUN" == "1" ]]; then
-    echo "PROJECT_NUMBER"
-  else
-    gcloud projects describe "$PROJECT" --format='value(projectNumber)'
+    PROJECT_NUMBER="PROJECT_NUMBER"
+    return 0
   fi
+  PROJECT_NUMBER="$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')" || true
+  [[ "$PROJECT_NUMBER" =~ ^[0-9]+$ ]] || {
+    echo "Could not read the project number of $PROJECT. Run '$0 setup' (it enables the" \
+      "Cloud Resource Manager API) and check the account can view the project." >&2
+    exit 2
+  }
+}
+
+project_number() {
+  [[ -n "$PROJECT_NUMBER" ]] || { echo "Project number not loaded." >&2; exit 2; }
+  echo "$PROJECT_NUMBER"
 }
 
 # Cloud Run addresses are predictable, so the API can be told the web origin
@@ -250,12 +269,13 @@ upsert_job() {
 # --- Commands -------------------------------------------------------------------------
 
 cmd_setup() {
-  require_config
+  require_settings
   require_tools gcloud openssl
   log "APIs"
   run gcloud services enable --project="$PROJECT" run.googleapis.com sqladmin.googleapis.com \
     artifactregistry.googleapis.com secretmanager.googleapis.com cloudscheduler.googleapis.com \
-    cloudbuild.googleapis.com iam.googleapis.com
+    cloudbuild.googleapis.com iam.googleapis.com cloudresourcemanager.googleapis.com
+  load_project_number
 
   log "Container registry"
   exists gcloud artifacts repositories describe "$PREFIX" --location="$REGION" --project="$PROJECT" ||
