@@ -47,3 +47,6 @@ Thumbs.db
 backups/
 uploads/
 storage/
+
+# Cloud Run deployment settings (scripts/deploy-cloudrun.sh)
+deploy/cloudrun.config

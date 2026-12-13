@@ -24,6 +24,8 @@ Office browsers ─HTTPS──▶ admin.example.com ┤  reverse proxy (TLS, rat
 
 Any platform that runs two containers, a managed PostgreSQL and a scheduler works: a VPS with Docker Compose, Railway/Render/Fly, or Kubernetes. Pick one where Cairo latency is acceptable and backups are managed.
 
+For Google Cloud Run, `scripts/deploy-cloudrun.sh` does all of this; see [`DEPLOY_CLOUD_RUN.md`](DEPLOY_CLOUD_RUN.md).
+
 ## 2. Requirements
 
 | Component | Requirement |
