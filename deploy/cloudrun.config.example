@@ -10,8 +10,10 @@ APP_ENV=staging
 # Name prefix of every resource (services, jobs, secrets, accounts).
 PREFIX=godaily
 
-# Cloud SQL machine (1 vCPU, 3.75 GB is enough for a small fleet).
+# Cloud SQL machine (1 vCPU, 3.75 GB is enough for a small fleet). db-custom-*
+# tiers need the "enterprise" edition; "enterprise-plus" needs db-perf-optimized-N-*.
 SQL_TIER=db-custom-1-3840
+SQL_EDITION=enterprise
 
 # API instances. Keep MAX=1 until REDIS_URL is set: login rate limits are
 # otherwise counted per instance. MIN=1 avoids cold starts while drivers track.

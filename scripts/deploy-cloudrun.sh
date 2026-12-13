@@ -59,6 +59,9 @@ fi
 : "${PREFIX:=godaily}"
 : "${APP_ENV:=staging}"
 : "${SQL_TIER:=db-custom-1-3840}"
+# Newer projects default PostgreSQL 16 to the Enterprise Plus edition, which
+# rejects db-custom-* tiers; ask for the standard edition explicitly.
+: "${SQL_EDITION:=enterprise}"
 : "${SQL_INSTANCE:=${PREFIX}-db}"
 : "${DB_NAME:=godaily}"
 : "${DB_USER:=godaily}"
@@ -301,7 +304,8 @@ cmd_setup() {
   log "Database (Cloud SQL, PostgreSQL 16; the first creation takes several minutes)"
   exists gcloud sql instances describe "$SQL_INSTANCE" --project="$PROJECT" ||
     run gcloud sql instances create "$SQL_INSTANCE" --project="$PROJECT" --region="$REGION" \
-      --database-version=POSTGRES_16 --tier="$SQL_TIER" --backup-start-time=01:00 \
+      --database-version=POSTGRES_16 --edition="$SQL_EDITION" --tier="$SQL_TIER" \
+      --backup-start-time=01:00 \
       --enable-point-in-time-recovery --retained-backups-count=14
   exists gcloud sql databases describe "$DB_NAME" --instance="$SQL_INSTANCE" --project="$PROJECT" ||
     run gcloud sql databases create "$DB_NAME" --instance="$SQL_INSTANCE" --project="$PROJECT"
