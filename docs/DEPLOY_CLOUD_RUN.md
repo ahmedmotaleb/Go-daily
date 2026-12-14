@@ -73,7 +73,7 @@ The workflow does nothing until those variables exist. If a deploy fails for a m
 
 1. **Back up the data encryption key outside Google Cloud** (the script prints the command). Without it, stored national IDs cannot be read.
 2. **Check the API** with `curl -fsS <api>/ready`, then work through the checklist in [`POST_DEPLOYMENT_VALIDATION.md`](POST_DEPLOYMENT_VALIDATION.md).
-3. **Point the driver app at the API.** Build it with `-PgoDailyApiBaseUrl=https://<api>/api/v1/`. For your own domains, map them in Cloud Run first, then set `WEB_URL_OVERRIDE` and redeploy.
+3. **Point the driver app at the API.** Build it with `-PgoDailyApiBaseUrl=https://<api>/api/v1/`, or without a local Android setup: **Actions → Driver app build → Run workflow** with that address, then download the APK from the run's Artifacts. That build is debug-signed, for testing by side loading; a release for real drivers needs your release keystore. For your own domains, map them in Cloud Run first, then set `WEB_URL_OVERRIDE` and redeploy.
 4. **Validate receipt storage on staging** (release gate 6). The `gcs` backend is tested against a stand-in for the Google client, not yet against a real bucket: upload, view and delete a receipt.
 
 ## Settings and limits
