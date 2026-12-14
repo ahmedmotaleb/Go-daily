@@ -379,6 +379,17 @@ Records dated only by day (revenue, maintenance without downtime) come first. Ea
 
 Tests: `test_revenue_reconciliation.py`.
 
+### Money movements: one table («الحركة المالية»)
+
+Code: `app/services/finance_movements.py`, route `finance_movements.py` (`GET /finance/movements`), web `/finance/movements` with `src/lib/movements.ts`. Tests: `test_finance_movements.py`, `movements.test.ts`, `navigation.test.ts`.
+
+- **A read-only view, nothing copied.** One `UNION ALL` over revenue entries, fuel transactions, expenses and cash collections, each row keeping its own record (`kind`, `id`). Review, correction, receipts and voiding stay on the record's own page; the row links there (a collection opens the cash board of its day).
+- **Columns** follow the partners' spreadsheet «مصروفات» layout: day, kind, description (revenue kind, fuel type, expense category with its P&L group, or the collection note), vehicle and driver, in, out, status and who entered it. Revenue has a day only (`occurred_at` is null); the other kinds are dated by their local business day.
+- **Totals** count APPROVED records only; a cash collection has no review step, so it counts as `RECORDED` until voided. `money_in` is approved revenue, `money_out` approved fuel plus expenses, `balance` the difference before the driver's share, and `maintenance` the approved `MAINTENANCE` expenses inside `money_out` (the spreadsheet subtracts maintenance after the driver's share). Pending counts are per kind. Totals ignore the status filter.
+- **Cash handed over is not revenue.** Collections have their own total and are never added to `money_in`: the revenue entry is already the income, the collection is custody coming back.
+- **Permissions.** Any staff role may call the route; each kind is limited to its read permission (`revenue:read`, `fuel:read`, `expenses:read`, `cash:read`) in rows and totals alike. Operations therefore sees no revenue, `money_in` and `balance` are null for it.
+- **Navigation.** The sidebar item replaces the separate revenue, fuel, expenses and cash items (`anyOf` the four permissions) and stays highlighted on their pages (`also`), which remain reachable from the table and its add buttons.
+
 ### Driver daily workflow: day-off, start photo, close-out, cash collection
 
 From the design «تطبيق السائق» and «تحصيل نقدية السائقين». Code: `app/services/day_offs.py`, `app/services/cash.py` (writes), `app/services/cash_views.py` (board and account), routes `driver_cash.py` and `cash.py`, migration 0017.
@@ -689,3 +700,4 @@ Admin web create forms do not send idempotency keys: the browser cannot resubmit
 | 2026-10-30 | Maintenance due state computed, not stored | Always consistent with the latest approved record and odometer; nothing to keep in sync. |
 | 2026-10-30 | Exception rules as plain functions with stored evidence | Each case can be explained from its own row; thresholds are configuration, not code. No opaque scoring. |
 | 2026-12-13 | A `gcs` storage backend using the platform's identity | New Google Cloud organizations forbid service-account keys (`iam.disableServiceAccountKeyCreation`), which blocked the HMAC key the S3 route needs. On Cloud Run the API signs in as its own service account, so there is no key to store, rotate or leak. |
+| 2026-12-14 | One read-only money-movements table instead of four sidebar pages | The office works from one spreadsheet of money in and out. A union view keeps each record and its review workflow where they are, so nothing is duplicated and totals still count approved records only. |
