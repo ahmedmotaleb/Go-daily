@@ -2,6 +2,8 @@
  * Admin navigation. `permission` hides items the user cannot use; the API
  * still enforces access. Items with `soon: true` are modules not yet built.
  */
+import { FINANCE_READ_PERMISSIONS, FINANCE_TABS } from "./finance-tabs";
+
 export type NavIcon =
   | "dashboard"
   | "fleet"
@@ -58,39 +60,19 @@ export const NAV_ITEMS: NavItem[] = [
   { href: "/vehicles", label: "السيارات", icon: "fleet", permission: "vehicles:read" },
   { href: "/drivers", label: "السائقون", icon: "drivers", permission: "drivers:read" },
   { href: "/shifts", label: "الورديات", icon: "shifts", permission: "shifts:read" },
-  // One table for revenue, fuel, expenses and cash handed over (the sheet's
-  // «مصروفات» layout). Their own pages stay reachable from it, not from here.
+  // Every finance page behind one item; the pages are tabs (lib/finance-tabs.ts).
   {
     href: "/finance/movements",
-    label: "الحركة المالية",
+    label: "المالية",
     icon: "collections",
-    anyOf: ["revenue:read", "fuel:read", "expenses:read", "cash:read"],
-    also: ["/finance/revenue", "/finance/fuel", "/finance/expenses", "/cash"],
+    anyOf: FINANCE_READ_PERMISSIONS,
+    also: FINANCE_TABS.map((t) => t.href),
   },
   {
     href: "/operations",
     label: "التشغيل والمسارات",
     icon: "operations",
     permission: "operations:read",
-  },
-  {
-    href: "/finance/ride-hailing",
-    label: "النقل الذكي",
-    icon: "rides",
-    permission: "revenue:read",
-  },
-  { href: "/finance/stations", label: "محطات الوقود", icon: "fuel", permission: "fuel:read" },
-  {
-    href: "/finance/settlements",
-    label: "التسويات",
-    icon: "wallet",
-    permission: "settlements:read",
-  },
-  {
-    href: "/finance/profitability",
-    label: "ربحية المركبات",
-    icon: "profit",
-    permission: "profitability:read",
   },
   {
     href: "/maintenance",
