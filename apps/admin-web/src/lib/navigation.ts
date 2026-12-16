@@ -34,6 +34,10 @@ export type NavItem = {
   permission?: string;
   /** Every one is required (pages whose API needs several permissions). */
   allOf?: string[];
+  /** At least one is required (pages that show each part only to its readers). */
+  anyOf?: string[];
+  /** Other pages that belong to this item, so it stays highlighted there. */
+  also?: string[];
   soon?: boolean;
 };
 
@@ -54,7 +58,15 @@ export const NAV_ITEMS: NavItem[] = [
   { href: "/vehicles", label: "السيارات", icon: "fleet", permission: "vehicles:read" },
   { href: "/drivers", label: "السائقون", icon: "drivers", permission: "drivers:read" },
   { href: "/shifts", label: "الورديات", icon: "shifts", permission: "shifts:read" },
-  { href: "/cash", label: "تحصيل نقدية السائقين", icon: "handover", permission: "cash:read" },
+  // One table for revenue, fuel, expenses and cash handed over (the sheet's
+  // «مصروفات» layout). Their own pages stay reachable from it, not from here.
+  {
+    href: "/finance/movements",
+    label: "الحركة المالية",
+    icon: "collections",
+    anyOf: ["revenue:read", "fuel:read", "expenses:read", "cash:read"],
+    also: ["/finance/revenue", "/finance/fuel", "/finance/expenses", "/cash"],
+  },
   {
     href: "/operations",
     label: "التشغيل والمسارات",
@@ -67,20 +79,7 @@ export const NAV_ITEMS: NavItem[] = [
     icon: "rides",
     permission: "revenue:read",
   },
-  { href: "/finance/fuel", label: "الوقود والزيوت", icon: "fuel", permission: "fuel:read" },
   { href: "/finance/stations", label: "محطات الوقود", icon: "fuel", permission: "fuel:read" },
-  {
-    href: "/finance/revenue",
-    label: "الإيرادات والتحصيل",
-    icon: "collections",
-    permission: "revenue:read",
-  },
-  {
-    href: "/finance/expenses",
-    label: "المصروفات",
-    icon: "expenses",
-    permission: "expenses:read",
-  },
   {
     href: "/finance/settlements",
     label: "التسويات",
@@ -125,11 +124,17 @@ export function navForPermissions(permissions: string[]): NavItem[] {
   return NAV_ITEMS.filter(
     (item) =>
       (!item.permission || permissions.includes(item.permission)) &&
-      (item.allOf ?? []).every((p) => permissions.includes(p)),
+      (item.allOf ?? []).every((p) => permissions.includes(p)) &&
+      (!item.anyOf || item.anyOf.some((p) => permissions.includes(p))),
   );
 }
 
 export function isActivePath(pathname: string, href: string): boolean {
   if (href === "/") return pathname === "/";
   return pathname === href || pathname.startsWith(`${href}/`);
+}
+
+/** The item's own page, or one of the pages it groups. */
+export function isActiveItem(pathname: string, item: Pick<NavItem, "href" | "also">): boolean {
+  return [item.href, ...(item.also ?? [])].some((href) => isActivePath(pathname, href));
 }

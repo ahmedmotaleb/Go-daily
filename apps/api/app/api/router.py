@@ -17,6 +17,7 @@ from app.api.routes import (
     exceptions,
     expected_revenue,
     expenses,
+    finance_movements,
     fuel,
     fuel_stations,
     maintenance,
@@ -60,6 +61,7 @@ api_router.include_router(trackers.router)
 api_router.include_router(passenger_counts.router)
 api_router.include_router(expenses.router)
 api_router.include_router(revenue.router)
+api_router.include_router(finance_movements.router)
 api_router.include_router(expected_revenue.router)
 api_router.include_router(ride_hailing.router)
 api_router.include_router(driver_finance.router)

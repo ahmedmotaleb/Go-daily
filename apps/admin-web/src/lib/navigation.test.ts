@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isActivePath, navForPermissions } from "./navigation";
+import { isActiveItem, isActivePath, navForPermissions } from "./navigation";
 
 describe("navigation", () => {
   it("hides items without permission", () => {
@@ -15,6 +15,20 @@ describe("navigation", () => {
     expect(hrefs(["cash:read", "tracking:read"])).not.toContain("/pilot");
     expect(hrefs(["cash:read", "revenue:read"])).not.toContain("/pilot");
     expect(hrefs(["cash:read", "revenue:read", "tracking:read"])).toContain("/pilot");
+  });
+
+  it("puts revenue, fuel, expenses and cash under one finance item", () => {
+    const hrefs = (perms: string[]) => navForPermissions(perms).map((i) => i.href);
+    for (const old of ["/finance/revenue", "/finance/fuel", "/finance/expenses", "/cash"]) {
+      expect(hrefs(["revenue:read", "fuel:read", "expenses:read", "cash:read"])).not.toContain(old);
+    }
+    // Any one of the four is enough (operations reads fuel but not revenue).
+    expect(hrefs(["fuel:read"])).toContain("/finance/movements");
+    expect(hrefs(["vehicles:read"])).not.toContain("/finance/movements");
+    const item = navForPermissions(["cash:read"]).find((i) => i.href === "/finance/movements")!;
+    expect(isActiveItem("/finance/revenue/abc", item)).toBe(true);
+    expect(isActiveItem("/cash", item)).toBe(true);
+    expect(isActiveItem("/finance/settlements", item)).toBe(false);
   });
 
   it("matches nested paths", () => {

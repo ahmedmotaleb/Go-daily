@@ -32,7 +32,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { Logo } from "@/components/logo";
-import { isActivePath, type NavIcon, type NavItem } from "@/lib/navigation";
+import { isActiveItem, type NavIcon, type NavItem } from "@/lib/navigation";
 
 const ICONS: Record<NavIcon, LucideIcon> = {
   dashboard: LayoutDashboard,
@@ -74,7 +74,7 @@ function NavList({
     <ul className="space-y-0.5">
       {items.map((item) => {
         const Icon = ICONS[item.icon];
-        const active = !item.soon && isActivePath(pathname, item.href);
+        const active = !item.soon && isActiveItem(pathname, item);
         const badge = badges[item.href] ?? 0;
         if (item.soon) {
           return (

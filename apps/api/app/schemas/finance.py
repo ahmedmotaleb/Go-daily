@@ -824,3 +824,55 @@ class ImportBatchOut(BaseModel):
     void_reason: str | None
     statements: list[Ref] = []
     pending: int = 0
+
+
+# ---- One table of every money movement (finance_movements) ----
+
+MovementKindName = Literal["revenue", "fuel", "expense", "cash_collection"]
+
+
+class MovementOut(BaseModel):
+    kind: MovementKindName
+    id: uuid.UUID
+    day: date
+    # None for revenue, which is recorded by day only.
+    occurred_at: datetime | None
+    direction: Literal["in", "out"]
+    amount: Decimal
+    # SUBMITTED / APPROVED / REJECTED / VOIDED; RECORDED for a cash collection.
+    status: str
+    # Revenue kind, fuel type name, expense category name, or the collection note.
+    detail: str | None
+    quantity: Decimal | None
+    unit: str | None
+    expense_group: ExpenseGroup | None
+    vehicle_id: uuid.UUID | None
+    vehicle_plate: str | None
+    driver_id: uuid.UUID | None
+    driver_name: str | None
+    created_by_name: str | None
+
+
+class MovementTotals(BaseModel):
+    kind: MovementKindName
+    # Approved records (recorded, not voided, for cash collections).
+    amount: Decimal
+    pending_count: int
+
+
+class MovementPage(BaseModel):
+    items: list[MovementOut]
+    total: int
+    page: int
+    page_size: int
+    # The kinds this reader may see; the others are absent from rows and totals.
+    kinds: list[MovementKindName]
+    totals: list[MovementTotals]
+    # Approved revenue; None when the reader may not read revenue.
+    money_in: Decimal | None
+    # Approved fuel + expenses the reader may see.
+    money_out: Decimal
+    # money_in - money_out; None unless revenue, fuel and expenses are all visible.
+    balance: Decimal | None
+    # Approved maintenance expenses (already inside money_out).
+    maintenance: Decimal
