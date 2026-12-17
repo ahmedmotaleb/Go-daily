@@ -48,6 +48,11 @@ export function datetime(formData: FormData, key: string): string | undefined {
   return cairoLocalToIso(text(formData, key));
 }
 
+/** Like datetime, but an empty field means now (quick entry of what just happened). */
+export function datetimeOrNow(formData: FormData, key: string, now = new Date()): string {
+  return datetime(formData, key) ?? now.toISOString();
+}
+
 /** Drop undefined values so they are not sent to the API. */
 export function compact<T extends Record<string, unknown>>(obj: T): Partial<T> {
   return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Partial<T>;

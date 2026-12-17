@@ -2,6 +2,7 @@
 
 import { ActionForm } from "@/components/forms/action-form";
 import { CheckboxField, SelectField, TextareaField, TextField } from "@/components/forms/fields";
+import { MoreFields } from "@/components/forms/more-fields";
 import {
   options,
   PAYMENT_METHOD_LABELS,
@@ -10,6 +11,7 @@ import {
 } from "@/lib/finance-labels";
 import type { RevenueEntry } from "@/lib/finance-types";
 import type { FormState } from "@/lib/forms";
+import { cairoToday } from "@/lib/search";
 import type { FormMode } from "./fuel-form";
 
 type Option = { value: string; label: string };
@@ -73,18 +75,11 @@ export function RevenueForm({
           defaultValue={record?.driver?.id}
           hint="مطلوب إذا استلم السائق المبلغ"
         />
-        <SelectField
-          name="operation_type_id"
-          label="نوع التشغيل"
-          options={operationTypes}
-          placeholder="غير محدد"
-          defaultValue={record?.operation_type?.id}
-        />
         <TextField
           name="occurred_on"
           label="تاريخ الإيراد"
           type="date"
-          defaultValue={record?.occurred_on}
+          defaultValue={record?.occurred_on ?? (mode === "create" ? cairoToday() : undefined)}
           required
         />
         <TextField
@@ -94,33 +89,44 @@ export function RevenueForm({
           defaultValue={record?.amount}
           required
         />
-        <TextField
-          name="period_start"
-          label="بداية فترة الخدمة"
-          type="date"
-          defaultValue={record?.period_start}
-          hint="للعقود: يوزَّع المبلغ على أيام الفترة"
-        />
-        <TextField
-          name="period_end"
-          label="نهاية فترة الخدمة"
-          type="date"
-          defaultValue={record?.period_end}
-        />
-        <TextField
-          name="loops_count"
-          label="عدد الدورات (اختياري)"
-          inputMode="numeric"
-          defaultValue={record?.loops_count}
-        />
-        <TextField
-          name="customer_name"
-          label="العميل / الجهة"
-          defaultValue={record?.customer_name}
-        />
-        <TextField name="reference" label="مرجع" defaultValue={record?.reference} />
       </div>
-      <TextareaField name="notes" label="ملاحظات" rows={2} defaultValue={record?.notes} />
+      <MoreFields open={mode !== "create"}>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <SelectField
+            name="operation_type_id"
+            label="نوع التشغيل"
+            options={operationTypes}
+            placeholder="غير محدد"
+            defaultValue={record?.operation_type?.id}
+          />
+          <TextField
+            name="period_start"
+            label="بداية فترة الخدمة"
+            type="date"
+            defaultValue={record?.period_start}
+            hint="للعقود: يوزَّع المبلغ على أيام الفترة"
+          />
+          <TextField
+            name="period_end"
+            label="نهاية فترة الخدمة"
+            type="date"
+            defaultValue={record?.period_end}
+          />
+          <TextField
+            name="loops_count"
+            label="عدد الدورات (اختياري)"
+            inputMode="numeric"
+            defaultValue={record?.loops_count}
+          />
+          <TextField
+            name="customer_name"
+            label="العميل / الجهة"
+            defaultValue={record?.customer_name}
+          />
+          <TextField name="reference" label="مرجع" defaultValue={record?.reference} />
+        </div>
+        <TextareaField name="notes" label="ملاحظات" rows={2} defaultValue={record?.notes} />
+      </MoreFields>
       {mode === "create" ? (
         <fieldset className="rounded-[var(--radius-control)] border border-line p-4">
           <legend className="px-1 text-sm font-semibold">المبلغ المستلم الآن (اختياري)</legend>
@@ -151,7 +157,11 @@ export function RevenueForm({
         />
       ) : null}
       {mode !== "edit" && canApprove ? (
-        <CheckboxField name="approve_now" label="اعتماد مباشرة (لديك صلاحية الاعتماد)" />
+        <CheckboxField
+          name="approve_now"
+          label="اعتماد مباشرة (لديك صلاحية الاعتماد)"
+          defaultChecked={mode === "create"}
+        />
       ) : null}
     </ActionForm>
   );
