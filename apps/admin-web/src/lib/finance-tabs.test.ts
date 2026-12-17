@@ -8,6 +8,7 @@ describe("finance tabs", () => {
     expect(ops).toContain("/finance/stations");
     expect(ops).not.toContain("/finance/revenue");
     expect(ops).not.toContain("/finance/ride-hailing");
+    expect(ops).not.toContain("/finance/partners");
     expect(financeTabsFor(["settlements:read"]).map((t) => t.href)).toEqual([
       "/finance/settlements",
     ]);
@@ -17,6 +18,7 @@ describe("finance tabs", () => {
     const tabs = financeTabsFor(FINANCE_READ_PERMISSIONS);
     expect(activeFinanceTab("/finance/revenue/abc", tabs)?.href).toBe("/finance/revenue");
     expect(activeFinanceTab("/finance/fuel/new", tabs)?.href).toBe("/finance/fuel");
+    expect(activeFinanceTab("/finance/partners/versions", tabs)?.href).toBe("/finance/partners");
     expect(activeFinanceTab("/finance/settings", tabs)).toBeUndefined();
   });
 });

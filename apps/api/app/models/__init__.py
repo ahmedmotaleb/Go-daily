@@ -53,6 +53,12 @@ from app.models.operations import (
     StopKind,
     TripPattern,
 )
+from app.models.partners import (
+    ManagementFixedFee,
+    OwnershipStake,
+    OwnershipVersion,
+    Partner,
+)
 from app.models.passengers import CountConfidence, CountSource, PassengerCount
 from app.models.policy import PolicyVersion
 from app.models.route_events import (
@@ -126,14 +132,18 @@ __all__ = [
     "MaintenanceRecord",
     "MaintenanceSchedule",
     "MaintenanceType",
+    "ManagementFixedFee",
     "Notification",
     "NotificationSeverity",
     "OperationKind",
     "OperationSession",
     "OperationType",
     "OperationalException",
+    "OwnershipStake",
     "OwnershipStatus",
+    "OwnershipVersion",
     "PaidBy",
+    "Partner",
     "PassengerCount",
     "PaymentMethod",
     "PointQuality",

@@ -56,6 +56,9 @@ class Permission(StrEnum):
     SETTLEMENTS_WRITE = "settlements:write"
     SETTLEMENTS_FINALIZE = "settlements:finalize"
     PROFITABILITY_READ = "profitability:read"
+    # Partners, ownership percents and the split of net income.
+    PARTNERS_READ = "partners:read"
+    PARTNERS_MANAGE = "partners:manage"
 
     EXCEPTIONS_READ = "exceptions:read"
     EXCEPTIONS_REVIEW = "exceptions:review"
@@ -121,6 +124,7 @@ _ACCOUNTANT = frozenset(
         P.SETTLEMENTS_WRITE,
         P.SETTLEMENTS_FINALIZE,
         P.PROFITABILITY_READ,
+        P.PARTNERS_READ,
         P.CASH_READ,
         P.CASH_COLLECT,
         P.EXCEPTIONS_READ,

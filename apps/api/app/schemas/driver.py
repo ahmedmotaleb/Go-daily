@@ -106,6 +106,7 @@ class CompensationPlanCreate(BaseModel):
             CompensationMethod.FIXED_MONTHLY: ("fixed_monthly_amount",),
             CompensationMethod.DAILY_WAGE: ("daily_wage_amount",),
             CompensationMethod.REVENUE_PERCENTAGE: ("revenue_percentage",),
+            CompensationMethod.NET_REVENUE_SHARE: ("revenue_percentage",),
             CompensationMethod.FIXED_PLUS_INCENTIVE: (
                 "fixed_monthly_amount",
                 "incentive_percentage",

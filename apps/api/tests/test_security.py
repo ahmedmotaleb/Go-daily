@@ -48,7 +48,7 @@ AUTHENTICATED_ONLY = {
 }
 
 # Every endpoint of the API (security audit H2: the walk once found none).
-EXPECTED_ROUTES = 243
+EXPECTED_ROUTES = 251
 
 
 def _calls(dependant: Any) -> Iterator[Callable[..., Any]]:

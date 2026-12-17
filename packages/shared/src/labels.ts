@@ -30,6 +30,7 @@ export const COMPENSATION_METHOD_LABELS_AR = {
   DAILY_WAGE: "يومية",
   REVENUE_PERCENTAGE: "نسبة من الإيراد",
   FIXED_PLUS_INCENTIVE: "ثابت + حافز",
+  NET_REVENUE_SHARE: "نسبة من صافي الإيراد بعد المصروفات",
 } as const;
 export type CompensationMethod = keyof typeof COMPENSATION_METHOD_LABELS_AR;
 
