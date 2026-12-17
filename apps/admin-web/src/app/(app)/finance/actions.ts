@@ -12,6 +12,7 @@ import {
   checkbox,
   compact,
   datetime,
+  datetimeOrNow,
   decimal,
   int,
   intOrNull,
@@ -114,7 +115,8 @@ export async function saveFuelAction(
     unit: text(formData, "unit"),
     unit_price: decimal(formData, "unit_price"),
     total_amount: decimal(formData, "total_amount"),
-    occurred_at: datetime(formData, "occurred_at"),
+    occurred_at:
+      mode === "edit" ? datetime(formData, "occurred_at") : datetimeOrNow(formData, "occurred_at"),
     payment_method: text(formData, "payment_method"),
     paid_by: text(formData, "paid_by"),
   };
@@ -152,7 +154,8 @@ export async function saveExpenseAction(
   const common = {
     category_id: text(formData, "category_id"),
     amount: decimal(formData, "amount"),
-    occurred_at: datetime(formData, "occurred_at"),
+    occurred_at:
+      mode === "edit" ? datetime(formData, "occurred_at") : datetimeOrNow(formData, "occurred_at"),
     payment_method: text(formData, "payment_method"),
     paid_by: text(formData, "paid_by"),
   };

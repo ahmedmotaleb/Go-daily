@@ -48,6 +48,8 @@ function planTerms(p: CompensationPlan): string {
       return `${formatMoney(p.daily_wage_amount)} يوميًا`;
     case "REVENUE_PERCENTAGE":
       return `${p.revenue_percentage}% من الإيراد المؤهل`;
+    case "NET_REVENUE_SHARE":
+      return `${p.revenue_percentage}% من صافي الإيراد بعد الوقود والمصروفات`;
     case "FIXED_PLUS_INCENTIVE":
       return `${formatMoney(p.fixed_monthly_amount)} شهريًا + ${p.incentive_percentage}% فوق ${formatMoney(p.incentive_threshold_amount)}`;
   }

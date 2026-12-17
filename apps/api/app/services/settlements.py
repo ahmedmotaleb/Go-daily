@@ -14,6 +14,11 @@ Compensation rules:
   spread over it by days.
 - FIXED_PLUS_INCENTIVE: pro-rated fixed amount + incentive % of eligible
   revenue above the (monthly, pro-rated) threshold.
+- NET_REVENUE_SHARE: % of the net revenue of the vehicles driven: for each
+  vehicle, approved revenue (net of platform fees) less fuel and other
+  expenses, times the driver's share of that vehicle's completed-shift
+  minutes. Maintenance and oil are not deducted (they come after the
+  driver's share). Never below zero.
 """
 
 from __future__ import annotations
@@ -53,7 +58,7 @@ from app.models.shift import Shift, ShiftStatus
 from app.models.user import AuthSession, User
 from app.schemas.common import PageParams
 from app.schemas.finance import SettlementCreate
-from app.services import audit, driver_ledger, reauth
+from app.services import audit, driver_ledger, profitability, reauth
 from app.services import finance_common as fc
 from app.services.common import paginate
 
@@ -66,6 +71,7 @@ METHOD_LABELS = {
     CompensationMethod.DAILY_WAGE: "يومية",
     CompensationMethod.REVENUE_PERCENTAGE: "نسبة من الإيراد",
     CompensationMethod.FIXED_PLUS_INCENTIVE: "ثابت + حافز",
+    CompensationMethod.NET_REVENUE_SHARE: "نسبة من صافي الإيراد بعد المصروفات",
 }
 
 
@@ -167,6 +173,21 @@ def eligible_revenue(db: Session, driver_id: uuid.UUID, start: date, end: date) 
     return total
 
 
+def net_revenue_base(db: Session, driver_id: uuid.UUID, start: date, end: date) -> Decimal:
+    """Revenue less fuel and other expenses of the vehicles the driver drove,
+    each weighted by the driver's share of that vehicle's driving minutes."""
+    minutes = profitability.driving_minutes(db, start, end)
+    figures = profitability.net_figures(db, start, end)
+    base = ZERO
+    for vehicle_id, by_driver in minutes.items():
+        mine = by_driver.get(driver_id, 0)
+        total = sum(by_driver.values())
+        fig = figures.get(vehicle_id)
+        if mine and total and fig is not None:
+            base += fig.net_after_expenses * Decimal(mine) / Decimal(total)
+    return base
+
+
 def _plan_terms(plan: DriverCompensationPlan) -> dict[str, Any]:
     def s(v: Decimal | None) -> str | None:
         return str(v) if v is not None else None
@@ -216,6 +237,12 @@ def _plan_line(
         amount = rev * pct / HUNDRED
         line["basis"] = f"{pct}% من إيراد مؤهل {fc.money(rev)}"
         line["eligible_revenue"] = str(fc.money(rev))
+    elif plan.method is CompensationMethod.NET_REVENUE_SHARE:
+        pct = plan.revenue_percentage or ZERO
+        base = net_revenue_base(db, driver_id, s, e)
+        amount = max(ZERO, base) * pct / HUNDRED
+        line["basis"] = f"{pct}% من صافي الإيراد بعد الوقود والمصروفات {fc.money(base)}"
+        line["net_revenue_base"] = str(fc.money(base))
     else:  # FIXED_PLUS_INCENTIVE
         fixed = _prorated_monthly(plan.fixed_monthly_amount or ZERO, s, e)
         threshold = _prorated_monthly(plan.incentive_threshold_amount or ZERO, s, e)

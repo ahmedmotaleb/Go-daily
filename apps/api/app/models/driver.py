@@ -58,6 +58,9 @@ class CompensationMethod(StrEnum):
     DAILY_WAGE = "DAILY_WAGE"  # يومية
     REVENUE_PERCENTAGE = "REVENUE_PERCENTAGE"  # نسبة من الإيراد
     FIXED_PLUS_INCENTIVE = "FIXED_PLUS_INCENTIVE"  # ثابت + حافز
+    # % of (revenue - fuel - other expenses) of the vehicles driven, before
+    # maintenance (the partners' sheet: driver share = 1/3 of net revenue).
+    NET_REVENUE_SHARE = "NET_REVENUE_SHARE"  # نسبة من صافي الإيراد بعد المصروفات
 
 
 class DriverCompensationPlan(UUIDPrimaryKeyMixin, TimestampMixin, Base):

@@ -2,6 +2,7 @@
 
 import { ActionForm } from "@/components/forms/action-form";
 import { CheckboxField, SelectField, TextareaField, TextField } from "@/components/forms/fields";
+import { MoreFields } from "@/components/forms/more-fields";
 import { options, PAID_BY_LABELS, PAYMENT_METHOD_LABELS } from "@/lib/finance-labels";
 import type { Expense } from "@/lib/finance-types";
 import type { FormState } from "@/lib/forms";
@@ -70,35 +71,44 @@ export function ExpenseForm({
           label="التاريخ والوقت"
           type="datetime-local"
           defaultValue={isoToCairoLocal(record?.occurred_at)}
-          required
-        />
-        <SelectField
-          name="driver_id"
-          label="السائق"
-          options={drivers}
-          placeholder="بدون"
-          defaultValue={record?.driver?.id}
-        />
-        <TextField name="vendor" label="المورد / الجهة" defaultValue={record?.vendor} />
-        <SelectField
-          name="payment_method"
-          label="طريقة الدفع"
-          options={options(PAYMENT_METHOD_LABELS, ["PLATFORM"])}
-          defaultValue={record?.payment_method ?? "CASH"}
-        />
-        <SelectField
-          name="paid_by"
-          label="الدافع"
-          options={options(PAID_BY_LABELS)}
-          defaultValue={record?.paid_by ?? "COMPANY"}
+          required={mode !== "create"}
+          hint={mode === "create" ? "فارغ = الآن" : undefined}
         />
       </div>
-      <TextareaField name="notes" label="ملاحظات" rows={2} defaultValue={record?.notes} />
+      <MoreFields open={mode !== "create"}>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <SelectField
+            name="driver_id"
+            label="السائق"
+            options={drivers}
+            placeholder="بدون"
+            defaultValue={record?.driver?.id}
+          />
+          <TextField name="vendor" label="المورد / الجهة" defaultValue={record?.vendor} />
+          <SelectField
+            name="payment_method"
+            label="طريقة الدفع"
+            options={options(PAYMENT_METHOD_LABELS, ["PLATFORM"])}
+            defaultValue={record?.payment_method ?? "CASH"}
+          />
+          <SelectField
+            name="paid_by"
+            label="الدافع"
+            options={options(PAID_BY_LABELS)}
+            defaultValue={record?.paid_by ?? "COMPANY"}
+          />
+        </div>
+        <TextareaField name="notes" label="ملاحظات" rows={2} defaultValue={record?.notes} />
+      </MoreFields>
       {mode === "correct" ? (
         <TextareaField name="reason" label="سبب التصحيح" rows={2} required />
       ) : null}
       {mode !== "edit" && canApprove ? (
-        <CheckboxField name="approve_now" label="اعتماد مباشرة (لديك صلاحية الاعتماد)" />
+        <CheckboxField
+          name="approve_now"
+          label="اعتماد مباشرة (لديك صلاحية الاعتماد)"
+          defaultChecked={mode === "create"}
+        />
       ) : null}
     </ActionForm>
   );

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compact, decimal, int } from "./parse";
+import { compact, datetime, datetimeOrNow, decimal, int } from "./parse";
 
 function fd(entries: Record<string, string>) {
   const f = new FormData();
@@ -22,5 +22,16 @@ describe("form parsing", () => {
 
   it("drops undefined keys", () => {
     expect(compact({ a: 1, b: undefined, c: null })).toEqual({ a: 1, c: null });
+  });
+});
+
+describe("datetimeOrNow", () => {
+  it("uses the entered Cairo time, or now when empty", () => {
+    const now = new Date("2026-12-17T08:00:00Z");
+    const empty = new FormData();
+    expect(datetimeOrNow(empty, "occurred_at", now)).toBe(now.toISOString());
+    const filled = new FormData();
+    filled.set("occurred_at", "2026-12-16T10:30");
+    expect(datetimeOrNow(filled, "occurred_at", now)).toBe(datetime(filled, "occurred_at"));
   });
 });
