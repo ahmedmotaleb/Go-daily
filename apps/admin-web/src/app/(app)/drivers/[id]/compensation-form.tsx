@@ -11,6 +11,7 @@ const FIELDS: Record<CompensationMethod, string[]> = {
   FIXED_MONTHLY: ["fixed_monthly_amount"],
   DAILY_WAGE: ["daily_wage_amount"],
   REVENUE_PERCENTAGE: ["revenue_percentage"],
+  NET_REVENUE_SHARE: ["revenue_percentage"],
   FIXED_PLUS_INCENTIVE: [
     "fixed_monthly_amount",
     "incentive_percentage",
@@ -61,7 +62,16 @@ export function CompensationPlanForm({
         {show("revenue_percentage") ? (
           <TextField
             name="revenue_percentage"
-            label="النسبة من الإيراد المؤهل (%)"
+            label={
+              method === "NET_REVENUE_SHARE"
+                ? "النسبة من صافي الإيراد بعد الوقود والمصروفات (%)"
+                : "النسبة من الإيراد المؤهل (%)"
+            }
+            hint={
+              method === "NET_REVENUE_SHARE"
+                ? "مثل الشيت: ثلث (33.33) الإيراد ناقص الوقود والمصروفات الأخرى، قبل الصيانة"
+                : undefined
+            }
             inputMode="decimal"
             required
           />

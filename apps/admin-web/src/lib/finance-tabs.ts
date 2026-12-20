@@ -14,6 +14,7 @@ export const FINANCE_TABS: FinanceTab[] = [
   { href: "/finance/settlements", label: "التسويات", permission: "settlements:read" },
   { href: "/finance/profitability", label: "الربحية", permission: "profitability:read" },
   { href: "/finance/stations", label: "محطات الوقود", permission: "fuel:read" },
+  { href: "/finance/partners", label: "الشركاء والتوزيع", permission: "partners:read" },
 ];
 
 /** Every permission that opens at least one finance tab. */

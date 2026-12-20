@@ -375,6 +375,56 @@ TOTAL_KEYS = (
 )
 
 
+@dataclass(frozen=True)
+class NetFigures:
+    """One vehicle's approved figures in the partners' sheet terms.
+
+    revenue is net of platform commission; maintenance includes consumables
+    (oil and the like) because the sheet takes them after the driver's share.
+    """
+
+    revenue: Decimal
+    fuel: Decimal
+    other_expenses: Decimal
+    maintenance: Decimal
+    pending: int
+
+    @property
+    def net_after_expenses(self) -> Decimal:
+        return self.revenue - self.fuel - self.other_expenses
+
+
+def net_figures(db: Session, date_from: date, date_to: date) -> dict[uuid.UUID, NetFigures]:
+    """Per vehicle with any approved or pending record in the range."""
+    r = _Range(date_from, date_to)
+    acc: _Acc = defaultdict(_VehicleAcc)
+    _add_revenue(db, r, acc)
+    _add_costs(db, r, acc)
+    _add_pending(db, r, acc)
+    return {
+        v: NetFigures(
+            revenue=a.gross - a.fees,
+            fuel=a.fuel,
+            other_expenses=a.other_expenses,
+            maintenance=a.maintenance + a.consumables,
+            pending=a.pending,
+        )
+        for v, a in acc.items()
+    }
+
+
+def driving_minutes(
+    db: Session, date_from: date, date_to: date
+) -> dict[uuid.UUID, dict[uuid.UUID, int]]:
+    """vehicle_id -> {driver_id: completed-shift minutes} within the range."""
+    r = _Range(date_from, date_to)
+    out: dict[uuid.UUID, dict[uuid.UUID, int]] = defaultdict(lambda: defaultdict(int))
+    for driver_id, per_day in _shift_minutes(db, r.start_utc, r.end_utc).items():
+        for (vehicle_id, _day), m in per_day.items():
+            out[vehicle_id][driver_id] += m
+    return out
+
+
 def compute(
     db: Session, date_from: date, date_to: date, vehicle_id: uuid.UUID | None = None
 ) -> tuple[list[dict[str, Any]], dict[str, Decimal]]:

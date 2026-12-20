@@ -15,6 +15,7 @@ from app.models.driver import CompensationMethod
 from tests.factories import (
     expense_category_id,
     fuel_type_id,
+    local_noon,
     login_as,
     make_completed_shift,
     make_driver,
@@ -627,3 +628,67 @@ def test_daily_wage_day_rules_are_opt_in(client: TestClient, db: Session, monkey
     draft = _settle(client, h, str(driver.id), _day(14), _day(1))
     assert draft["earnings_amount"] == "300.00"  # only day 10 is long and closed out
     assert any("لم تُحتسب" in w for w in draft["details"]["warnings"])
+
+
+def test_net_revenue_share_is_after_fuel_and_expenses_and_before_maintenance(
+    client: TestClient, db: Session
+) -> None:
+    """The partners' sheet: driver share = 1/3 of (revenue - gas - other expenses)."""
+    _, h = login_as(client, db, UserRole.ACCOUNTANT)
+    vehicle, driver, other = make_vehicle(db), make_driver(db), make_driver(db)
+    make_plan(
+        db,
+        driver,
+        CompensationMethod.NET_REVENUE_SHARE,
+        effective_from=_day(60),
+        revenue_percentage=D("33.33"),
+    )
+    day = _day(5)
+    # The driver drove 3/4 of the vehicle's minutes in the period.
+    make_completed_shift(db, driver, vehicle, day=day, minutes=360)
+    make_completed_shift(db, other, vehicle, day=day, minutes=120)
+    _revenue(client, h, str(vehicle.id), str(driver.id), "1200", day)
+    when = local_noon(day).isoformat()
+    fuel = client.post(
+        "/api/v1/fuel",
+        json={
+            "vehicle_id": str(vehicle.id),
+            "fuel_type_id": fuel_type_id(db, "GASOLINE"),
+            "quantity": "10",
+            "total_amount": "200",
+            "occurred_at": when,
+            "approve_now": True,
+        },
+        headers=h,
+    )
+    assert fuel.status_code == 201, fuel.text
+    for code, amount in (("TOLL", "100"), ("REPAIR", "300")):
+        res = client.post(
+            "/api/v1/expenses",
+            json={
+                "vehicle_id": str(vehicle.id),
+                "category_id": expense_category_id(db, code),
+                "amount": amount,
+                "occurred_at": when,
+                "approve_now": True,
+            },
+            headers=h,
+        )
+        assert res.status_code == 201, res.text
+
+    draft = _settle(client, h, str(driver.id), _day(10), _day(1))
+    # (1200 - 200 - 100) x 3/4 = 675; the 300 repair is not deducted.
+    line = draft["details"]["lines"][0]
+    assert line["net_revenue_base"] == "675.00"
+    assert draft["earnings_amount"] == "224.98"  # 675 x 33.33%
+
+
+def test_net_revenue_share_plan_needs_its_percentage(client: TestClient, db: Session) -> None:
+    _, h = login_as(client, db, UserRole.ADMIN)
+    driver = make_driver(db)
+    res = client.post(
+        f"/api/v1/drivers/{driver.id}/compensation-plans",
+        json={"method": "NET_REVENUE_SHARE", "effective_from": _day(1).isoformat()},
+        headers=h,
+    )
+    assert res.status_code == 422, res.text

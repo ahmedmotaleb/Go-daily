@@ -118,7 +118,12 @@ export type Assignment = {
 export type CompensationPlan = {
   id: string;
   driver_id: string;
-  method: "FIXED_MONTHLY" | "DAILY_WAGE" | "REVENUE_PERCENTAGE" | "FIXED_PLUS_INCENTIVE";
+  method:
+    | "FIXED_MONTHLY"
+    | "DAILY_WAGE"
+    | "REVENUE_PERCENTAGE"
+    | "FIXED_PLUS_INCENTIVE"
+    | "NET_REVENUE_SHARE";
   fixed_monthly_amount: string | null;
   daily_wage_amount: string | null;
   revenue_percentage: string | null;

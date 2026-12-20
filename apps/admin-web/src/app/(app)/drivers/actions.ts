@@ -146,7 +146,9 @@ export async function addCompensationPlanAction(
         : undefined,
     daily_wage_amount: method === "DAILY_WAGE" ? decimal(formData, "daily_wage_amount") : undefined,
     revenue_percentage:
-      method === "REVENUE_PERCENTAGE" ? decimal(formData, "revenue_percentage") : undefined,
+      method === "REVENUE_PERCENTAGE" || method === "NET_REVENUE_SHARE"
+        ? decimal(formData, "revenue_percentage")
+        : undefined,
     incentive_percentage:
       method === "FIXED_PLUS_INCENTIVE" ? decimal(formData, "incentive_percentage") : undefined,
     incentive_threshold_amount:
