@@ -26,6 +26,9 @@ def create_app() -> FastAPI:
         raise RuntimeError(f"Unsafe configuration for {settings.app_env}: " + "; ".join(problems))
     if settings.app_env in ("staging", "production") and settings.bootstrap_admin_password:
         logging.getLogger(__name__).warning("bootstrap_admin_password_still_set")
+    if settings.app_env in ("staging", "production") and settings.bff_shared_secret is None:
+        # Office logins then share one throttle (the admin web's address): S2-7.
+        logging.getLogger(__name__).warning("bff_shared_secret_not_set")
 
     app = FastAPI(
         title=settings.app_name,

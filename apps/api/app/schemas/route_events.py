@@ -15,6 +15,7 @@ from app.models.route_events import (
     RouteEventType,
     SchoolRunStatus,
 )
+from app.schemas.common import StrictInput
 from app.schemas.shift import PersonRef, RouteRef, VehicleRef
 
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
@@ -39,14 +40,14 @@ class RouteEventOut(BaseModel):
     details: dict[str, Any] | None = None
 
 
-class ManualRouteEventIn(BaseModel):
+class ManualRouteEventIn(StrictInput):
     event_type: Literal["LOOP_COMPLETED", "LEG_COMPLETED", "REACHED_ORIGIN", "REACHED_DESTINATION"]
     occurred_at: AwareDatetime
     direction: LegDirection | None = None
     reason: Reason
 
 
-class VoidIn(BaseModel):
+class VoidIn(StrictInput):
     reason: Reason
 
 
@@ -82,7 +83,7 @@ class SchoolRunOut(BaseModel):
     verification: dict[str, Any] | None = None
 
 
-class SchoolRunGenerate(BaseModel):
+class SchoolRunGenerate(StrictInput):
     route_id: uuid.UUID
     date_from: date
     date_to: date
@@ -98,13 +99,13 @@ class SchoolRunGenerateOut(BaseModel):
     created: int
 
 
-class SchoolRunUpdate(BaseModel):
+class SchoolRunUpdate(StrictInput):
     vehicle_id: uuid.UUID | None = None
     driver_id: uuid.UUID | None = None
     notes: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] | None = None
 
 
-class SchoolRunStatusIn(BaseModel):
+class SchoolRunStatusIn(StrictInput):
     status: Literal[
         "SCHEDULED",
         "COMPLETED",

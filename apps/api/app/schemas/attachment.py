@@ -8,6 +8,7 @@ from datetime import datetime
 from pydantic import BaseModel
 
 from app.models.attachment import AttachmentKind, AttachmentOwner
+from app.schemas.common import StrictInput
 from app.schemas.finance import Reason, UserRef
 
 
@@ -38,5 +39,5 @@ class UploadResult(BaseModel):
     duplicates: list[DuplicateRef]
 
 
-class AttachmentDelete(BaseModel):
+class AttachmentDelete(StrictInput):
     reason: Reason

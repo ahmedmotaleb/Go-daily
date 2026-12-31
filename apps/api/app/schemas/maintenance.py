@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, model_validator
 
-from app.schemas.common import ORMModel
+from app.schemas.common import ORMModel, StrictInput
 from app.schemas.finance import (
     Code,
     MoneyOrZero,
@@ -36,7 +36,7 @@ class MaintenanceTypeOut(ORMModel):
     consumable_type_id: uuid.UUID | None = None
 
 
-class MaintenanceTypeCreate(BaseModel):
+class MaintenanceTypeCreate(StrictInput):
     code: Code
     name_ar: NameAr
     interval_km: int | None = Field(default=None, gt=0, le=500_000)
@@ -45,7 +45,7 @@ class MaintenanceTypeCreate(BaseModel):
     consumable_type_id: uuid.UUID | None = None
 
 
-class MaintenanceTypeUpdate(BaseModel):
+class MaintenanceTypeUpdate(StrictInput):
     name_ar: NameAr | None = None
     interval_km: int | None = Field(default=None, gt=0, le=500_000)
     interval_days: int | None = Field(default=None, gt=0, le=3650)
@@ -54,7 +54,7 @@ class MaintenanceTypeUpdate(BaseModel):
     consumable_type_id: uuid.UUID | None = None
 
 
-class ScheduleIn(BaseModel):
+class ScheduleIn(StrictInput):
     type_id: uuid.UUID
     # Null = use the type's default interval.
     interval_km: int | None = Field(default=None, gt=0, le=500_000)
@@ -84,7 +84,7 @@ class DueItem(BaseModel):
     is_active: bool
 
 
-class RecordFields(BaseModel):
+class RecordFields(StrictInput):
     vehicle_id: uuid.UUID
     type_id: uuid.UUID
     performed_on: date

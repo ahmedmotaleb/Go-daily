@@ -9,10 +9,11 @@ from decimal import Decimal
 from pydantic import BaseModel, Field, model_validator
 
 from app.models.finance import ExpectedRevenueModel
+from app.schemas.common import StrictInput
 from app.schemas.finance import Money
 
 
-class RateCreate(BaseModel):
+class RateCreate(StrictInput):
     model: ExpectedRevenueModel
     amount_per_loop: Money | None = None
     amount_per_leg: Money | None = None

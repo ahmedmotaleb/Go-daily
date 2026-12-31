@@ -32,8 +32,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.time import local_day_bounds_utc, to_local_date, week_start
-from app.models.operations import OperationKind
-from app.models.shift import OperationSession, SessionStatus
+from app.models.operations import OperationKind, OperationType
+from app.models.shift import OperationSession, SessionStatus, Shift
 from app.services import fuel_efficiency, policies
 from app.services.fuel_efficiency import EfficiencyRow
 
@@ -141,16 +141,25 @@ def _dominant_kinds(
     minutes: dict[tuple[uuid.UUID, date], dict[OperationKind, float]] = defaultdict(
         lambda: defaultdict(float)
     )
-    for s in db.scalars(
-        select(OperationSession).where(
+    # Plain columns in one query (no per-session lazy loads; performance).
+    for vehicle_id, kind, started_at, ended_at in db.execute(
+        select(
+            Shift.vehicle_id,
+            OperationType.kind,
+            OperationSession.started_at,
+            OperationSession.ended_at,
+        )
+        .join(Shift, Shift.id == OperationSession.shift_id)
+        .join(OperationType, OperationType.id == OperationSession.operation_type_id)
+        .where(
             OperationSession.status != SessionStatus.CANCELLED,
             OperationSession.started_at >= start,
             OperationSession.started_at < end,
         )
     ).all():
-        until = s.ended_at or s.started_at
-        key = (s.shift.vehicle_id, week_start(to_local_date(s.started_at)))
-        minutes[key][s.operation_type.kind] += max(0.0, (until - s.started_at).total_seconds() / 60)
+        until = ended_at or started_at
+        key = (vehicle_id, week_start(to_local_date(started_at)))
+        minutes[key][kind] += max(0.0, (until - started_at).total_seconds() / 60)
     return {k: max(v, key=lambda kind: v[kind]) for k, v in minutes.items() if v}
 
 

@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from app.models.tracking import PointQuality, PointSource, TrackingEventType
 from app.services.gps_quality import QualityGrade
 from app.services.odometer_reconciliation import ReconciliationStatus
+
+MAX_EVENT_DETAIL_KEYS = 20
+MAX_EVENT_DETAILS_CHARS = 2_000
 
 
 class PointIn(BaseModel):
@@ -29,7 +33,8 @@ class PointIn(BaseModel):
 class DeviceInfo(BaseModel):
     app_version: str | None = Field(default=None, max_length=40)
     battery_level: int | None = Field(default=None, ge=0, le=100)
-    pending_points: int | None = Field(default=None, ge=0)
+    # Stored in a 32-bit column; a phone never queues anywhere near this many.
+    pending_points: int | None = Field(default=None, ge=0, le=10_000_000)
     # The phone's clock when sending; compared with the server's to spot clock changes.
     device_time: AwareDatetime | None = None
 
@@ -60,6 +65,18 @@ class TrackingEventIn(BaseModel):
     occurred_at: AwareDatetime
     shift_id: uuid.UUID | None = None
     details: dict[str, Any] | None = None
+
+    @field_validator("details")
+    @classmethod
+    def _small_details(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        # The app sends a few short keys (reason, boot count); anything bigger
+        # is not a tracking event and is not stored (security audit 2, S2-2).
+        if value is not None and (
+            len(value) > MAX_EVENT_DETAIL_KEYS
+            or len(json.dumps(value, ensure_ascii=False)) > MAX_EVENT_DETAILS_CHARS
+        ):
+            raise ValueError("تفاصيل الحدث أكبر من المسموح")
+        return value
 
 
 class TrackingEventsIn(BaseModel):

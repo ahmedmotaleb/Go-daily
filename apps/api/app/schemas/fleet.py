@@ -11,7 +11,7 @@ from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, field
 from app.core.text import collapse_spaces, to_latin_digits
 from app.models.assignment import AssignmentRole
 from app.models.fleet import OwnershipStatus
-from app.schemas.common import ORMModel
+from app.schemas.common import ORMModel, StrictInput
 from app.services.expiry import ExpiryStatus
 
 TypeCode = Annotated[
@@ -36,14 +36,14 @@ class VehicleTypeOut(ORMModel):
     sort_order: int
 
 
-class VehicleTypeCreate(BaseModel):
+class VehicleTypeCreate(StrictInput):
     code: TypeCode
     name_ar: Name
     name_en: Name | None = None
     sort_order: int = Field(default=50, ge=0, le=1000)
 
 
-class VehicleTypeUpdate(BaseModel):
+class VehicleTypeUpdate(StrictInput):
     name_ar: Name | None = None
     name_en: Name | None = None
     is_active: bool | None = None
@@ -85,7 +85,7 @@ class _VehicleFields(BaseModel):
         return _blank_to_none(v)
 
 
-class VehicleCreate(_VehicleFields):
+class VehicleCreate(StrictInput, _VehicleFields):
     internal_code: Code
     plate_number: Code
     vehicle_type_id: uuid.UUID
@@ -100,7 +100,7 @@ class VehicleCreate(_VehicleFields):
     notes: Notes | None = None
 
 
-class VehicleUpdate(_VehicleFields):
+class VehicleUpdate(StrictInput, _VehicleFields):
     internal_code: Code | None = None
     plate_number: Code | None = None
     vehicle_type_id: uuid.UUID | None = None
@@ -121,7 +121,7 @@ class VehicleUpdate(_VehicleFields):
     ) = None
 
 
-class StatusChange(BaseModel):
+class StatusChange(StrictInput):
     reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
 
 

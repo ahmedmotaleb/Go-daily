@@ -26,10 +26,11 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, raiseload
 
 from app.core.time import local_day_bounds_utc, to_local_date, week_start
 from app.models.finance import FuelCategory, FuelTransaction, FuelType, QuantityUnit, RecordStatus
+from app.models.fleet import Vehicle
 from app.models.shift import Shift, ShiftStatus
 from app.services import finance_common as fc
 
@@ -110,24 +111,41 @@ def compute(
             )
         return rows[key]
 
-    shifts_stmt = select(Shift).where(
-        Shift.status == ShiftStatus.COMPLETED,
-        Shift.started_at >= start,
-        Shift.started_at < end,
+    # Plain columns (no eager relationships per shift; performance).
+    shifts_stmt = (
+        select(
+            Shift.id,
+            Shift.vehicle_id,
+            Vehicle.internal_code,
+            Shift.started_at,
+            Shift.start_odometer_km,
+            Shift.end_odometer_km,
+        )
+        .join(Vehicle, Vehicle.id == Shift.vehicle_id)
+        .where(
+            Shift.status == ShiftStatus.COMPLETED,
+            Shift.started_at >= start,
+            Shift.started_at < end,
+        )
     )
     if vehicle_id:
         shifts_stmt = shifts_stmt.where(Shift.vehicle_id == vehicle_id)
-    for s in db.scalars(shifts_stmt).all():
-        assert s.started_at is not None  # noqa: S101 - completed shifts have started
-        r = row(s.vehicle_id, s.vehicle.internal_code, to_local_date(s.started_at), s.id)
+    for sid, vid, code, started_at, start_km, end_km in db.execute(shifts_stmt).all():
+        assert started_at is not None  # noqa: S101 - completed shifts have started
+        r = row(vid, code, to_local_date(started_at), sid)
         r.shifts += 1
-        if s.odometer_distance_km is None:
+        if start_km is None or end_km is None:
             r.distance_missing = True
         else:
-            r.distance_km += s.odometer_distance_km
+            r.distance_km += end_km - start_km
 
     fuel_stmt = (
         select(FuelTransaction)
+        .options(
+            raiseload("*"),
+            joinedload(FuelTransaction.vehicle),
+            joinedload(FuelTransaction.fuel_type),
+        )
         .join(FuelType, FuelType.id == FuelTransaction.fuel_type_id)
         .where(
             FuelTransaction.status == RecordStatus.APPROVED,

@@ -14,6 +14,7 @@ from app.core.permissions import Permission
 from app.models.passengers import CountConfidence, CountSource, PassengerCount
 from app.models.route_events import LegDirection
 from app.models.user import User
+from app.schemas.common import StrictInput
 from app.schemas.finance import Reason
 from app.services import passenger_counts as service
 
@@ -23,7 +24,7 @@ Reader = Annotated[User, Depends(require_permissions(Permission.SHIFTS_READ))]
 Writer = Annotated[User, Depends(require_permissions(Permission.SHIFTS_WRITE))]
 
 
-class CountIn(BaseModel):
+class CountIn(StrictInput):
     passengers: int = Field(ge=0, le=200)
     source: CountSource
     confidence: CountConfidence
@@ -33,7 +34,7 @@ class CountIn(BaseModel):
     note: str | None = Field(default=None, max_length=300)
 
 
-class VoidIn(BaseModel):
+class VoidIn(StrictInput):
     reason: Reason
 
 

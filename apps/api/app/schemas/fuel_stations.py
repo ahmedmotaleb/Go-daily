@@ -10,6 +10,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.models.finance import QuantityUnit, RecordStatus
+from app.schemas.common import StrictInput
 from app.schemas.finance import FuelTypeOut, Notes, Ref, ShortText
 
 Brand = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
@@ -36,11 +37,11 @@ class FuelStationFields(BaseModel):
         return self
 
 
-class FuelStationCreate(FuelStationFields):
+class FuelStationCreate(StrictInput, FuelStationFields):
     name: ShortText
 
 
-class FuelStationUpdate(FuelStationFields):
+class FuelStationUpdate(StrictInput, FuelStationFields):
     name: ShortText | None = None
     is_active: bool | None = None
 
