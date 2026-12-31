@@ -21,6 +21,30 @@ describe("track replay helpers", () => {
     ]);
   });
 
+  it("splits exactly at the gaps the server reported, whatever its threshold", () => {
+    const pts = [
+      p("2026-11-04T07:00:00Z", 30.0),
+      p("2026-11-04T07:02:00Z", 30.1), // 2 min: server threshold is 90 s, so a gap
+      p("2026-11-04T07:02:10Z", 30.2),
+      p("2026-11-04T07:08:10Z", 30.3), // 6 min, but the server did not report a gap here
+    ];
+    const gaps = [{ start: "2026-11-04T07:00:00Z", end: "2026-11-04T07:02:00Z" }];
+    const { segments, gaps: links } = splitTrack(pts, gaps);
+    expect(segments).toEqual([
+      [
+        { lat: 30.1, lng: 31 },
+        { lat: 30.2, lng: 31 },
+        { lat: 30.3, lng: 31 },
+      ],
+    ]);
+    expect(links).toEqual([
+      [
+        { lat: 30.0, lng: 31 },
+        { lat: 30.1, lng: 31 },
+      ],
+    ]);
+  });
+
   it("places instants on the timeline and measures freshness", () => {
     expect(pctOf("2026-11-04T08:00:00Z", "2026-11-04T07:00:00Z", "2026-11-04T09:00:00Z")).toBe(50);
     expect(pctOf("2026-11-04T06:00:00Z", "2026-11-04T07:00:00Z", "2026-11-04T09:00:00Z")).toBe(0);

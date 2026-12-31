@@ -15,7 +15,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.time import local_day_bounds_utc, local_today, to_local_date, utcnow
 from app.models.finance import Expense, FuelTransaction, RecordStatus, RevenueEntry
@@ -212,8 +212,11 @@ _ACTIVITY = {
 
 def _operations(db: Session, today: date, *, with_money: bool) -> list[OperationToday]:
     start, end = local_day_bounds_utc(today)
+    # Each session's shift is read below: load them in one query, not one each.
     sessions = db.scalars(
-        select(OperationSession).where(
+        select(OperationSession)
+        .options(selectinload(OperationSession.shift))
+        .where(
             OperationSession.status != SessionStatus.CANCELLED,
             OperationSession.started_at >= start,
             OperationSession.started_at < end,
@@ -222,7 +225,9 @@ def _operations(db: Session, today: date, *, with_money: bool) -> list[Operation
     # Sessions started before today but still running count as today's work too.
     sessions = list(sessions) + list(
         db.scalars(
-            select(OperationSession).where(
+            select(OperationSession)
+            .options(selectinload(OperationSession.shift))
+            .where(
                 OperationSession.status == SessionStatus.ACTIVE,
                 OperationSession.started_at < start,
             )

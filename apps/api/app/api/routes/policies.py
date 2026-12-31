@@ -15,6 +15,7 @@ from app.core.config import get_settings
 from app.core.permissions import Permission
 from app.models.audit import AuditLog
 from app.models.user import User
+from app.schemas.common import StrictInput
 from app.services import policies
 
 router = APIRouter(prefix="/policies", tags=["policies"])
@@ -51,7 +52,7 @@ class PoliciesOut(BaseModel):
     history: list[PolicyHistoryOut]
 
 
-class PolicyUpdateIn(BaseModel):
+class PolicyUpdateIn(StrictInput):
     # key -> new value, or null to go back to the default. Decimal, not float,
     # so money thresholds never pass through binary floating point.
     changes: dict[str, Decimal | None] = Field(min_length=1)

@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.common import StrictInput
 from app.schemas.user import CurrentUserOut
 
 
@@ -29,7 +30,7 @@ class LoginResponse(BaseModel):
     challenge: str | None = None
 
 
-class LoginCodeRequest(BaseModel):
+class LoginCodeRequest(StrictInput):
     challenge: str = Field(min_length=1, max_length=1000)
     # A 6-digit code from the authenticator app, or a recovery code.
     code: str = Field(min_length=6, max_length=20)
@@ -40,11 +41,11 @@ class TwoFactorSetupOut(BaseModel):
     otpauth_uri: str
 
 
-class TwoFactorCodeIn(BaseModel):
+class TwoFactorCodeIn(StrictInput):
     code: str = Field(min_length=6, max_length=20)
 
 
-class TwoFactorReauthIn(BaseModel):
+class TwoFactorReauthIn(StrictInput):
     password: str = Field(min_length=1, max_length=256)
     code: str = Field(min_length=6, max_length=20)
 
@@ -59,7 +60,7 @@ class TwoFactorStatusOut(BaseModel):
     recovery_codes_left: int
 
 
-class TwoFactorResetIn(BaseModel):
+class TwoFactorResetIn(StrictInput):
     reason: str = Field(min_length=3, max_length=500)
 
 

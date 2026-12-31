@@ -154,7 +154,10 @@ export function TrackingCenter({
   }, [playing, speed, points.length]);
 
   const current = points[index] ?? null;
-  const split = useMemo(() => (selected ? splitTrack(selected.track.points) : null), [selected]);
+  const split = useMemo(
+    () => (selected ? splitTrack(selected.track.points, selected.track.gaps) : null),
+    [selected],
+  );
   const polylines = useMemo<MapPolyline[]>(() => {
     if (!selected || !split) return [];
     return [

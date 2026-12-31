@@ -423,6 +423,8 @@ def reject(db: Session, *, actor: User, tx_id: uuid.UUID, reason: str) -> FuelTr
 
 
 def _void(db: Session, tx: FuelTransaction, actor: User, reason: str) -> None:
+    if tx.status is RecordStatus.APPROVED:
+        driver_ledger.ensure_source_open(db, LedgerSource.FUEL, tx.id)
     previous = fc.void(tx, actor, reason)
     if previous is RecordStatus.APPROVED:
         driver_ledger.void_source(db, LedgerSource.FUEL, tx.id, actor, reason)

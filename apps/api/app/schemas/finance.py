@@ -27,7 +27,7 @@ from app.models.finance import (
     RevenueKind,
     SettlementStatus,
 )
-from app.schemas.common import ORMModel
+from app.schemas.common import ORMModel, StrictInput
 
 Money = Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
 MoneyOrZero = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
@@ -74,15 +74,15 @@ class ReviewOut(BaseModel):
     corrected_by_id: uuid.UUID | None = None
 
 
-class ReviewAction(BaseModel):
+class ReviewAction(StrictInput):
     note: Notes | None = None
 
 
-class RejectAction(BaseModel):
+class RejectAction(StrictInput):
     reason: Reason
 
 
-class VoidAction(BaseModel):
+class VoidAction(StrictInput):
     reason: Reason
 
 
@@ -99,7 +99,7 @@ class FuelTypeOut(ORMModel):
     sort_order: int
 
 
-class FuelTypeCreate(BaseModel):
+class FuelTypeCreate(StrictInput):
     code: Code
     name_ar: NameAr
     category: FuelCategory
@@ -107,7 +107,7 @@ class FuelTypeCreate(BaseModel):
     sort_order: int = Field(default=0, ge=0, le=999)
 
 
-class FuelTypeUpdate(BaseModel):
+class FuelTypeUpdate(StrictInput):
     name_ar: NameAr | None = None
     is_active: bool | None = None
     sort_order: int | None = Field(default=None, ge=0, le=999)
@@ -134,7 +134,7 @@ class FuelFields(BaseModel):
         return self
 
 
-class FuelCreate(FuelFields):
+class FuelCreate(StrictInput, FuelFields):
     vehicle_id: uuid.UUID
     driver_id: uuid.UUID | None = None
     shift_id: uuid.UUID | None = None
@@ -145,7 +145,7 @@ class FuelCorrection(FuelCreate):
     reason: Reason
 
 
-class FuelUpdate(BaseModel):
+class FuelUpdate(StrictInput):
     fuel_type_id: uuid.UUID | None = None
     quantity: Qty | None = None
     unit: QuantityUnit | None = None
@@ -235,21 +235,21 @@ class ExpenseCategoryOut(ORMModel):
     sort_order: int
 
 
-class ExpenseCategoryCreate(BaseModel):
+class ExpenseCategoryCreate(StrictInput):
     code: Code
     name_ar: NameAr
     pnl_group: ExpenseGroup = ExpenseGroup.OPERATING
     sort_order: int = Field(default=0, ge=0, le=999)
 
 
-class ExpenseCategoryUpdate(BaseModel):
+class ExpenseCategoryUpdate(StrictInput):
     name_ar: NameAr | None = None
     pnl_group: ExpenseGroup | None = None
     is_active: bool | None = None
     sort_order: int | None = Field(default=None, ge=0, le=999)
 
 
-class ExpenseCreate(BaseModel):
+class ExpenseCreate(StrictInput):
     vehicle_id: uuid.UUID
     driver_id: uuid.UUID | None = None
     shift_id: uuid.UUID | None = None
@@ -268,7 +268,7 @@ class ExpenseCorrection(ExpenseCreate):
     reason: Reason
 
 
-class ExpenseUpdate(BaseModel):
+class ExpenseUpdate(StrictInput):
     driver_id: uuid.UUID | None = None
     shift_id: uuid.UUID | None = None
     session_id: uuid.UUID | None = None
@@ -310,7 +310,7 @@ class ExpenseSummary(BaseModel):
 # --- Revenue ------------------------------------------------------------------------------
 
 
-class ReceiptIn(BaseModel):
+class ReceiptIn(StrictInput):
     amount: Money
     received_at: AwareDatetime
     method: PaymentMethod
@@ -358,18 +358,18 @@ class RevenueFields(BaseModel):
         return self
 
 
-class RevenueCreate(RevenueFields):
+class RevenueCreate(StrictInput, RevenueFields):
     # Optional first receipt (e.g. the day's cash collection).
     receipt: ReceiptIn | None = None
     approve_now: bool = False
 
 
-class RevenueCorrection(RevenueFields):
+class RevenueCorrection(StrictInput, RevenueFields):
     reason: Reason
     approve_now: bool = False
 
 
-class RevenueUpdate(BaseModel):
+class RevenueUpdate(StrictInput):
     driver_id: uuid.UUID | None = None
     shift_id: uuid.UUID | None = None
     session_id: uuid.UUID | None = None
@@ -429,12 +429,12 @@ class PlatformOut(ORMModel):
     notes: str | None
 
 
-class PlatformCreate(BaseModel):
+class PlatformCreate(StrictInput):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
     notes: Notes | None = None
 
 
-class PlatformUpdate(BaseModel):
+class PlatformUpdate(StrictInput):
     name: (
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None
     ) = None
@@ -442,7 +442,7 @@ class PlatformUpdate(BaseModel):
     notes: Notes | None = None
 
 
-class StatementFields(BaseModel):
+class StatementFields(StrictInput):
     platform_id: uuid.UUID
     driver_id: uuid.UUID
     vehicle_id: uuid.UUID
@@ -531,7 +531,7 @@ class Reconciliation(BaseModel):
 # --- Driver ledger & settlements ------------------------------------------------------
 
 
-class LedgerEntryIn(BaseModel):
+class LedgerEntryIn(StrictInput):
     entry_type: LedgerEntryType
     amount: Money
     occurred_on: date
@@ -593,7 +593,7 @@ class DriverStatement(BaseModel):
     entries: list[LedgerEntryOut]
 
 
-class SettlementCreate(BaseModel):
+class SettlementCreate(StrictInput):
     driver_id: uuid.UUID
     period_start: date
     period_end: date
@@ -634,18 +634,18 @@ class SettlementOut(BaseModel):
     payment_reference: str | None = None
 
 
-class SettlementAdjustIn(BaseModel):
+class SettlementAdjustIn(StrictInput):
     """A manual change to a draft's earnings (+ or -), always with a reason (U20)."""
 
     amount: SignedMoney
     reason: Reason
 
 
-class SettlementReopenIn(BaseModel):
+class SettlementReopenIn(StrictInput):
     reason: Reason
 
 
-class SettlementPayIn(BaseModel):
+class SettlementPayIn(StrictInput):
     """A payment already made outside the system; the system never pays."""
 
     amount: Money
@@ -654,7 +654,7 @@ class SettlementPayIn(BaseModel):
     reference: Reference | None = None
 
 
-class SettlementGenerateIn(BaseModel):
+class SettlementGenerateIn(StrictInput):
     period_start: date
     period_end: date
 
@@ -767,7 +767,7 @@ class PlausibilityCheckOut(BaseModel):
 # --- Ride-hailing CSV import (U19) --------------------------------------------------
 
 
-class StatementImportIn(BaseModel):
+class StatementImportIn(StrictInput):
     platform_id: uuid.UUID
     file_name: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)

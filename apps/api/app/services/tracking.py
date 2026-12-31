@@ -7,13 +7,14 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import any_, bindparam, delete, func, select, text, tuple_, update
+from sqlalchemy.dialects.postgresql import ARRAY, insert
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.errors import NotFoundError, ValidationFailed
-from app.core.geo import haversine_m
+from app.core.geo import EARTH_RADIUS_M, haversine_m
 from app.core.time import utcnow
 from app.models.driver import Driver
 from app.models.shift import OperationSession, SessionStatus, Shift, ShiftStatus
@@ -21,6 +22,7 @@ from app.models.tracking import (
     GpsPoint,
     GpsUploadBatch,
     PointQuality,
+    ShiftTrackSummary,
     TrackingEvent,
     VehicleLatestPosition,
 )
@@ -42,7 +44,14 @@ from app.schemas.tracking import (
     TrackPointOut,
 )
 from app.services import gps_quality, odometer_reconciliation, route_events, school_runs
-from app.services.track_analysis import TrackPoint, find_gaps, find_stops, recorded_distance_m
+from app.services.gps_grading import GradePoint, grade_after
+from app.services.track_analysis import (
+    TrackPoint,
+    TrackStats,
+    find_gaps,
+    find_stops,
+    recorded_distance_m,
+)
 
 WINDOW_TOLERANCE = timedelta(minutes=2)
 EVENT_LABELS_AR = {
@@ -61,8 +70,22 @@ EVENT_LABELS_AR = {
 }
 
 
-def _own_tracked_shift(db: Session, driver: Driver, shift_id: uuid.UUID) -> Shift:
-    shift = db.get(Shift, shift_id)
+def _own_tracked_shift(
+    db: Session, driver: Driver, shift_id: uuid.UUID, *, lock: bool = False
+) -> Shift:
+    if lock:
+        # FOR NO KEY UPDATE: batches of one shift run one at a time (re-grading
+        # rewrites earlier points), and ending the shift (FOR UPDATE) waits for
+        # a batch and vice versa, so the stored track summary always includes
+        # it. Foreign-key checks (FOR KEY SHARE) on the shift are not blocked.
+        shift = db.scalar(
+            select(Shift)
+            .where(Shift.id == shift_id)
+            .with_for_update(key_share=True, of=Shift)
+            .execution_options(populate_existing=True)
+        )
+    else:
+        shift = db.get(Shift, shift_id)
     if shift is None or shift.driver_id != driver.id:
         raise NotFoundError("الوردية غير موجودة")
     if shift.started_at is None:
@@ -97,10 +120,16 @@ class _Partition:
 def _partition(
     data: PointBatchIn, window_start: datetime, window_end: datetime, now: datetime
 ) -> _Partition:
-    """Split points into rejected (future / outside the shift) and storable candidates."""
+    """Split points into rejected ((0, 0) / future / outside the shift) and storable candidates."""
     out = _Partition()
     for p in data.points:
-        if p.recorded_at > now + WINDOW_TOLERANCE:
+        if p.latitude == 0 and p.longitude == 0:
+            # "Null island": a receiver's placeholder, never a real position. Stored
+            # as VALID it would also mark every real point after it as a jump.
+            out.rejected.append(
+                RejectedPoint(client_point_id=p.client_point_id, reason="invalid_location")
+            )
+        elif p.recorded_at > now + WINDOW_TOLERANCE:
             out.rejected.append(
                 RejectedPoint(client_point_id=p.client_point_id, reason="future_timestamp")
             )
@@ -149,7 +178,7 @@ def ingest_points(db: Session, *, driver: Driver, data: PointBatchIn) -> PointBa
             replayed=True,
         )
 
-    shift = _own_tracked_shift(db, driver, data.shift_id)
+    shift = _own_tracked_shift(db, driver, data.shift_id, lock=True)
     assert shift.started_at is not None  # noqa: S101
     now = utcnow()
     window_start = shift.started_at - WINDOW_TOLERANCE
@@ -210,7 +239,21 @@ def ingest_points(db: Session, *, driver: Driver, data: PointBatchIn) -> PointBa
         )
         inserted_ids = {r[0] for r in result}
 
-    _refresh_derived(db, shift.id, [r for r in rows if r["id"] in inserted_ids])
+    regraded = _regrade(db, shift.id, inserted_ids) if inserted_ids else {}
+    for r in rows:
+        if r["id"] in regraded:
+            r["quality"] = regraded[r["id"]][1]
+    _refresh_derived(
+        db,
+        shift.id,
+        [r for r in rows if r["id"] in inserted_ids]
+        + [{"recorded_at": at} for at, _ in regraded.values()],
+    )
+    if (inserted_ids or regraded) and shift.status is not ShiftStatus.ACTIVE:
+        # A late batch for an ended shift: keep its stored summary exact.
+        store_track_summary(db, shift.id)
+    if regraded:
+        _refresh_latest_after_regrade(db, shift.id)
 
     newest = next(
         (
@@ -253,6 +296,137 @@ def ingest_points(db: Session, *, driver: Driver, data: PointBatchIn) -> PointBa
         duplicates=len(rows) - accepted,
         rejected=rejected,
     )
+
+
+_GRADED = (PointQuality.VALID, PointQuality.IMPLAUSIBLE_SPEED)
+
+
+def _regrade(
+    db: Session, shift_id: uuid.UUID, inserted: set[uuid.UUID]
+) -> dict[uuid.UUID, tuple[datetime, PointQuality]]:
+    """Grade the shift's speed-checked points again, as one time-ordered track.
+
+    Only VALID and IMPLAUSIBLE_SPEED points take part (mock and low-accuracy
+    points never anchor the speed check). Returns the points whose grade
+    changed, already updated: {id: (recorded_at, new quality)}.
+
+    The usual batch only adds points after everything stored. Then grading
+    resumes from the last stored VALID point (the VALID points are exactly the
+    current segment), so a long shift is not read again on every batch;
+    `grade_after` gives the same grades as a full replay. A batch that fills
+    in earlier times replays the whole shift.
+    """
+    s = get_settings()
+    graded = GpsPoint.quality.in_(_GRADED)
+    new_first = db.scalar(
+        select(func.min(GpsPoint.recorded_at)).where(GpsPoint.id.in_(inserted), graded)
+    )
+    if new_first is None:
+        return {}
+    stored = (GpsPoint.shift_id == shift_id) & graded & GpsPoint.id.not_in(inserted)
+    appended = not db.scalar(
+        select(GpsPoint.id).where(stored, GpsPoint.recorded_at >= new_first).limit(1)
+    )
+    cols = (GpsPoint.id, GpsPoint.recorded_at, GpsPoint.latitude, GpsPoint.longitude)
+    anchor = None
+    anchor_len = 0
+    window = select(*cols, GpsPoint.quality).where(GpsPoint.shift_id == shift_id, graded)
+    if appended:
+        anchor = db.execute(
+            select(*cols)
+            .where(stored, GpsPoint.quality == PointQuality.VALID)
+            .order_by(GpsPoint.recorded_at.desc(), GpsPoint.id.desc())
+            .limit(1)
+        ).first()
+        if anchor is not None:
+            window = window.where(
+                tuple_(GpsPoint.recorded_at, GpsPoint.id) > tuple_(anchor.recorded_at, anchor.id)
+            )
+    rows = db.execute(window.order_by(GpsPoint.recorded_at, GpsPoint.id)).all()
+    if anchor is not None:
+        # A run inside the window has at most len(rows) points, so the segment
+        # only needs counting up to len(rows) + 1: same decisions, no full scan.
+        capped = (
+            select(GpsPoint.id)
+            .where(stored, GpsPoint.quality == PointQuality.VALID)
+            .limit(len(rows) + 1)
+            .subquery()
+        )
+        anchor_len = db.scalar(select(func.count()).select_from(capped)) or 0
+    grades, prefix_demoted = grade_after(
+        GradePoint(anchor.recorded_at, anchor.latitude, anchor.longitude) if anchor else None,
+        anchor_len,
+        [GradePoint(r.recorded_at, r.latitude, r.longitude) for r in rows],
+        max_speed_kmh=s.gps_max_speed_kmh,
+        confirm_points=s.gps_jump_confirm_points,
+    )
+    changed: dict[uuid.UUID, tuple[datetime, PointQuality]] = {}
+    for r, ok in zip(rows, grades, strict=True):
+        quality = PointQuality.VALID if ok else PointQuality.IMPLAUSIBLE_SPEED
+        if quality is not r.quality:
+            changed[r.id] = (r.recorded_at, quality)
+    for quality in _GRADED:
+        ids = [i for i, (_, q) in changed.items() if q is quality]
+        if ids:
+            db.execute(update(GpsPoint).where(GpsPoint.id.in_(ids)).values(quality=quality))
+    if prefix_demoted and anchor is not None:
+        # The stored segment was overruled by the new run: it becomes jumps.
+        demoted = db.execute(
+            update(GpsPoint)
+            .where(
+                stored,
+                GpsPoint.quality == PointQuality.VALID,
+                tuple_(GpsPoint.recorded_at, GpsPoint.id) <= tuple_(anchor.recorded_at, anchor.id),
+            )
+            .values(quality=PointQuality.IMPLAUSIBLE_SPEED)
+            .returning(GpsPoint.id, GpsPoint.recorded_at)
+        ).all()
+        for d in demoted:
+            changed[d.id] = (d.recorded_at, PointQuality.IMPLAUSIBLE_SPEED)
+    return changed
+
+
+def _refresh_latest_after_regrade(db: Session, shift_id: uuid.UUID) -> None:
+    """Keep the vehicle's latest position on a point that counts after re-grading.
+
+    A point just graded as a jump stops being the latest position; points that
+    just became VALID can be newer than the current one.
+    """
+    latest = db.scalar(
+        select(VehicleLatestPosition).where(VehicleLatestPosition.shift_id == shift_id)
+    )
+    if latest is not None:
+        quality = db.scalar(select(GpsPoint.quality).where(GpsPoint.id == latest.point_id))
+        if quality is PointQuality.IMPLAUSIBLE_SPEED:
+            db.delete(latest)
+            db.flush()
+    newest = db.execute(
+        select(GpsPoint)
+        .where(
+            GpsPoint.shift_id == shift_id,
+            GpsPoint.quality.in_([PointQuality.VALID, PointQuality.LOW_ACCURACY]),
+        )
+        .order_by(GpsPoint.recorded_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if newest is not None:
+        # Upsert: only moves the position forward in time, as for any batch.
+        _update_latest(
+            db,
+            {
+                "vehicle_id": newest.vehicle_id,
+                "shift_id": newest.shift_id,
+                "driver_id": newest.driver_id,
+                "id": newest.id,
+                "recorded_at": newest.recorded_at,
+                "received_at": newest.received_at,
+                "latitude": newest.latitude,
+                "longitude": newest.longitude,
+                "accuracy_m": newest.accuracy_m,
+                "speed_mps": newest.speed_mps,
+                "heading_deg": newest.heading_deg,
+            },
+        )
 
 
 def _update_latest(db: Session, row: dict[str, Any]) -> None:
@@ -559,6 +733,13 @@ def prune_old_points(db: Session, *, older_than_days: int) -> int:
     finished = select(Shift.id).where(
         Shift.status.in_([ShiftStatus.COMPLETED, ShiftStatus.CANCELLED]), Shift.ended_at < cutoff
     )
+    # Keep each shift's distance and gap figures before its raw points go. A
+    # summary stored under another gap threshold is ignored when read, so it
+    # is rewritten too while the points still exist.
+    for sid in db.scalars(
+        finished.where(_summary_due(get_settings().gps_gap_seconds)).with_for_update(of=Shift)
+    ).all():
+        store_track_summary(db, sid)
     db.execute(delete(VehicleLatestPosition).where(VehicleLatestPosition.shift_id.in_(finished)))
     result = db.execute(delete(GpsPoint).where(GpsPoint.shift_id.in_(finished)))
     db.commit()
@@ -587,10 +768,333 @@ def valid_tracks(db: Session, shift_ids: list[uuid.UUID]) -> dict[uuid.UUID, lis
     return tracks
 
 
+# Per shift: VALID point count, first/last time, distance over consecutive
+# points no further apart than the gap threshold, and the sum of the longer
+# gaps. Same rules as track_analysis.summarize(), computed in the database so
+# reports over thousands of shifts do not load every point (performance).
+_TRACK_STATS_SQL = text(
+    """
+    WITH p AS (
+        SELECT shift_id, recorded_at, latitude, longitude,
+               lag(recorded_at) OVER w AS prev_at,
+               lag(latitude) OVER w AS prev_lat,
+               lag(longitude) OVER w AS prev_lng
+        FROM gps_points
+        WHERE shift_id = ANY(:ids) AND quality = 'VALID'
+        WINDOW w AS (PARTITION BY shift_id ORDER BY recorded_at)
+    ), d AS (
+        SELECT *, EXTRACT(EPOCH FROM recorded_at - prev_at) AS dt FROM p
+    )
+    SELECT shift_id,
+           count(*) AS points,
+           min(recorded_at) AS first_at,
+           max(recorded_at) AS last_at,
+           COALESCE(sum(
+               CASE WHEN prev_at IS NOT NULL AND dt <= :gap THEN
+                   2 * :radius * asin(least(1.0, sqrt(
+                       power(sin((radians(latitude) - radians(prev_lat)) / 2), 2)
+                       + cos(radians(prev_lat)) * cos(radians(latitude))
+                         * power(sin(radians(longitude - prev_lng) / 2), 2)
+                   )))
+               END
+           ), 0) AS distance_m,
+           COALESCE(sum(CASE WHEN trunc(dt) > :gap THEN trunc(dt) END), 0) AS inner_gap
+    FROM d
+    GROUP BY shift_id
+    """
+).bindparams(bindparam("ids", type_=ARRAY(PG_UUID(as_uuid=True))))
+_UUID_ARRAY = ARRAY(PG_UUID(as_uuid=True))
+
+
+def _compute_track_stats(
+    db: Session, shift_ids: list[uuid.UUID], max_gap_seconds: int
+) -> dict[uuid.UUID, TrackStats]:
+    """TrackStats from the raw points (shifts without VALID points are left out)."""
+    if not shift_ids:
+        return {}
+    rows = db.execute(
+        _TRACK_STATS_SQL,
+        {"ids": list(shift_ids), "gap": max_gap_seconds, "radius": EARTH_RADIUS_M},
+    ).all()
+    return {
+        sid: TrackStats(
+            points=points,
+            distance_m=float(distance_m),
+            first_at=first_at,
+            last_at=last_at,
+            inner_gap_seconds=int(inner_gap),
+        )
+        for sid, points, first_at, last_at, distance_m, inner_gap in rows
+    }
+
+
+_EMPTY_STATS = TrackStats(
+    points=0, distance_m=0.0, first_at=None, last_at=None, inner_gap_seconds=0
+)
+
+
+def track_stats(
+    db: Session, shift_ids: list[uuid.UUID], *, max_gap_seconds: int
+) -> dict[uuid.UUID, TrackStats]:
+    """TrackStats for each shift: stored summaries first, raw points for the rest.
+
+    Shifts without VALID points get an empty summary.
+    """
+    out = dict.fromkeys(shift_ids, _EMPTY_STATS)
+    if not shift_ids:
+        return out
+    missing = set(out)
+    for sid, points, distance_m, first_at, last_at, inner_gap in db.execute(
+        select(
+            ShiftTrackSummary.shift_id,
+            ShiftTrackSummary.points,
+            ShiftTrackSummary.distance_m,
+            ShiftTrackSummary.first_at,
+            ShiftTrackSummary.last_at,
+            ShiftTrackSummary.inner_gap_seconds,
+        ).where(
+            ShiftTrackSummary.shift_id == any_(bindparam("ids", type_=_UUID_ARRAY)),
+            ShiftTrackSummary.max_gap_seconds == max_gap_seconds,
+        ),
+        {"ids": list(out)},
+    ):
+        out[sid] = TrackStats(
+            points=points,
+            distance_m=distance_m,
+            first_at=first_at,
+            last_at=last_at,
+            inner_gap_seconds=inner_gap,
+        )
+        missing.discard(sid)
+    out.update(_compute_track_stats(db, list(missing), max_gap_seconds))
+    return out
+
+
+def store_track_summary(db: Session, shift_id: uuid.UUID) -> None:
+    """(Re)write the stored summary of a shift that is no longer active.
+
+    Called when a shift ends and when a late batch adds points to an ended
+    shift; the caller commits. The shift row is locked by both callers, so a
+    batch and the end of its shift cannot interleave.
+    """
+    gap = get_settings().gps_gap_seconds
+    st = _compute_track_stats(db, [shift_id], gap).get(shift_id, _EMPTY_STATS)
+    values = {
+        "max_gap_seconds": gap,
+        "points": st.points,
+        "distance_m": st.distance_m,
+        "first_at": st.first_at,
+        "last_at": st.last_at,
+        "inner_gap_seconds": st.inner_gap_seconds,
+        "computed_at": utcnow(),
+    }
+    db.execute(
+        insert(ShiftTrackSummary)
+        .values(shift_id=shift_id, **values)
+        .on_conflict_do_update(index_elements=["shift_id"], set_=values)
+    )
+
+
+def _summary_due(max_gap_seconds: int) -> Any:
+    """Shift whose stored summary is missing, or was computed with another gap
+    threshold (track_stats() ignores such a row) while its points still exist.
+
+    A row whose raw points are already pruned is never rewritten: computing it
+    again from no points would replace real figures with zeros.
+    """
+    current = (
+        select(ShiftTrackSummary.shift_id)
+        .where(
+            ShiftTrackSummary.shift_id == Shift.id,
+            ShiftTrackSummary.max_gap_seconds == max_gap_seconds,
+        )
+        .exists()
+    )
+    any_row = select(ShiftTrackSummary.shift_id).where(ShiftTrackSummary.shift_id == Shift.id)
+    has_points = select(GpsPoint.id).where(GpsPoint.shift_id == Shift.id).exists()
+    return ~current & (~any_row.exists() | has_points)
+
+
+def refresh_track_summaries(db: Session, *, batch_size: int = 200) -> int:
+    """Store summaries for ended shifts that have none yet (CLI backfill).
+
+    Also rewrites summaries stored under another GPS_GAP_SECONDS, as long as
+    the shift's raw points still exist; once they are pruned the old row is
+    kept, since rewriting it from nothing would lose the figures.
+    """
+    gap = get_settings().gps_gap_seconds
+    done = 0
+    while True:
+        # FOR UPDATE conflicts with the shared lock a GPS batch takes on its
+        # shift, so a late batch cannot land between computing and storing.
+        ids = list(
+            db.scalars(
+                select(Shift.id)
+                .where(
+                    Shift.status.in_([ShiftStatus.COMPLETED, ShiftStatus.CANCELLED]),
+                    Shift.started_at.is_not(None),
+                    _summary_due(gap),
+                )
+                .limit(batch_size)
+                .with_for_update(of=Shift)
+            )
+        )
+        if not ids:
+            return done
+        for sid in ids:
+            store_track_summary(db, sid)
+        db.commit()
+        done += len(ids)
+
+
 def gps_distance_km(db: Session, shift_ids: list[uuid.UUID]) -> dict[uuid.UUID, float]:
     """Distance from consecutive VALID points per shift (gaps are not bridged)."""
-    settings = get_settings()
-    return {
-        sid: recorded_distance_m(track, max_gap_seconds=settings.gps_gap_seconds) / 1000
-        for sid, track in valid_tracks(db, shift_ids).items()
-    }
+    stats = track_stats(db, shift_ids, max_gap_seconds=get_settings().gps_gap_seconds)
+    return {sid: st.distance_m / 1000 for sid, st in stats.items()}
+
+
+@dataclass(frozen=True)
+class ShiftRegrade:
+    shift_id: uuid.UUID
+    started_at: datetime | None
+    points_to_valid: int
+    points_to_jump: int
+    km_before: float
+    km_after: float
+
+
+@dataclass
+class RegradeReport:
+    dry_run: bool
+    shifts_checked: int = 0
+    changed: list[ShiftRegrade] = field(default_factory=list)
+
+    @property
+    def points_to_valid(self) -> int:
+        return sum(c.points_to_valid for c in self.changed)
+
+    @property
+    def points_to_jump(self) -> int:
+        return sum(c.points_to_jump for c in self.changed)
+
+    @property
+    def km_before(self) -> float:
+        return sum(c.km_before for c in self.changed)
+
+    @property
+    def km_after(self) -> float:
+        return sum(c.km_after for c in self.changed)
+
+    @property
+    def km_delta(self) -> float:
+        return self.km_after - self.km_before
+
+
+def regrade_shifts(db: Session, *, dry_run: bool, batch_size: int = 100) -> RegradeReport:
+    """Grade every shift that still has GPS points with the current rule (G1).
+
+    For shifts stored before the G1 change: one wrong first fix could have left
+    the real track graded as impossible jumps. Each shift is graded as one
+    time-ordered track (`gps_grading.grade_speed`), exactly as ingest now does.
+
+    `dry_run` reads only and reports what would change (rolled back, no locks
+    kept). Otherwise each changed shift is updated under `FOR UPDATE` on its row
+    (a GPS batch for it waits), its route events are re-detected for the
+    affected times, an ended shift's stored summary is rewritten, and an active
+    shift's live position is refreshed, one commit per shift. Shifts whose raw
+    points were pruned are skipped: their stored figures are kept. Safe to repeat.
+    """
+    s = get_settings()
+    gap = s.gps_gap_seconds
+    report = RegradeReport(dry_run=dry_run)
+    has_points = select(GpsPoint.id).where(GpsPoint.shift_id == Shift.id).exists()
+    after: uuid.UUID | None = None
+    while True:
+        page = select(Shift.id).where(has_points).order_by(Shift.id).limit(batch_size)
+        if after is not None:
+            page = page.where(Shift.id > after)
+        ids = list(db.scalars(page))
+        if not ids:
+            break
+        after = ids[-1]
+        for sid in ids:
+            change = _regrade_one(db, sid, dry_run=dry_run, gap=gap)
+            report.shifts_checked += 1
+            if change is not None:
+                report.changed.append(change)
+    if dry_run:
+        db.rollback()
+    return report
+
+
+def _regrade_one(
+    db: Session, shift_id: uuid.UUID, *, dry_run: bool, gap: int
+) -> ShiftRegrade | None:
+    s = get_settings()
+    # Columns only: a dry run over every shift keeps no ORM objects around.
+    lock = select(Shift.status, Shift.started_at).where(Shift.id == shift_id)
+    if not dry_run:
+        lock = lock.with_for_update(of=Shift)
+    shift = db.execute(lock).first()
+    if shift is None:
+        return None
+    rows = db.execute(
+        select(
+            GpsPoint.id,
+            GpsPoint.recorded_at,
+            GpsPoint.latitude,
+            GpsPoint.longitude,
+            GpsPoint.quality,
+        )
+        .where(GpsPoint.shift_id == shift_id, GpsPoint.quality.in_(_GRADED))
+        .order_by(GpsPoint.recorded_at, GpsPoint.id)
+    ).all()
+    grades = grade_after(
+        None,
+        0,
+        [GradePoint(r.recorded_at, r.latitude, r.longitude) for r in rows],
+        max_speed_kmh=s.gps_max_speed_kmh,
+        confirm_points=s.gps_jump_confirm_points,
+    )[0]
+    to_valid = [
+        r for r, ok in zip(rows, grades, strict=True) if ok and r.quality is not PointQuality.VALID
+    ]
+    to_jump = [
+        r for r, ok in zip(rows, grades, strict=True) if not ok and r.quality is PointQuality.VALID
+    ]
+    if not to_valid and not to_jump:
+        if not dry_run:
+            db.commit()  # release the row lock
+        return None
+
+    def km(points: list[Any]) -> float:
+        track = [TrackPoint(r.recorded_at, r.latitude, r.longitude) for r in points]
+        return recorded_distance_m(track, max_gap_seconds=gap) / 1000
+
+    change = ShiftRegrade(
+        shift_id=shift_id,
+        started_at=shift.started_at,
+        points_to_valid=len(to_valid),
+        points_to_jump=len(to_jump),
+        km_before=km([r for r in rows if r.quality is PointQuality.VALID]),
+        km_after=km([r for r, ok in zip(rows, grades, strict=True) if ok]),
+    )
+    if dry_run:
+        return change
+    for points, quality in (
+        (to_valid, PointQuality.VALID),
+        (to_jump, PointQuality.IMPLAUSIBLE_SPEED),
+    ):
+        if points:
+            db.execute(
+                update(GpsPoint)
+                .where(GpsPoint.id.in_([r.id for r in points]))
+                .values(quality=quality)
+            )
+    _refresh_derived(db, shift_id, [{"recorded_at": r.recorded_at} for r in to_valid + to_jump])
+    if shift.status is ShiftStatus.ACTIVE:
+        _refresh_latest_after_regrade(db, shift_id)
+    else:
+        store_track_summary(db, shift_id)
+    db.commit()
+    return change

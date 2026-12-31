@@ -10,7 +10,7 @@ from typing import Annotated, Self
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, model_validator
 
 from app.models.operations import OperationKind, StopKind, TripPattern
-from app.schemas.common import ORMModel
+from app.schemas.common import ORMModel, StrictInput
 
 TypeCode = Annotated[
     str,
@@ -34,7 +34,7 @@ class OperationTypeOut(ORMModel):
     uses_routes: bool
 
 
-class OperationTypeCreate(BaseModel):
+class OperationTypeCreate(StrictInput):
     code: TypeCode
     kind: OperationKind
     name_ar: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
@@ -42,7 +42,7 @@ class OperationTypeCreate(BaseModel):
     sort_order: int = Field(default=50, ge=0, le=1000)
 
 
-class OperationTypeUpdate(BaseModel):
+class OperationTypeUpdate(StrictInput):
     name_ar: (
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None
     ) = None
@@ -51,7 +51,7 @@ class OperationTypeUpdate(BaseModel):
     sort_order: int | None = Field(default=None, ge=0, le=1000)
 
 
-class StopIn(BaseModel):
+class StopIn(StrictInput):
     name: Name
     latitude: Latitude | None = None
     longitude: Longitude | None = None
@@ -87,7 +87,7 @@ class _RouteFields(BaseModel):
         return self
 
 
-class RouteCreate(_RouteFields):
+class RouteCreate(StrictInput, _RouteFields):
     name: Name
     operation_type_id: uuid.UUID
     trip_pattern: TripPattern = TripPattern.ROUND_TRIP
@@ -104,7 +104,7 @@ class RouteCreate(_RouteFields):
     notes: Notes | None = None
 
 
-class RouteUpdate(_RouteFields):
+class RouteUpdate(StrictInput, _RouteFields):
     name: Name | None = None
     trip_pattern: TripPattern | None = None
     origin: StopIn | None = None

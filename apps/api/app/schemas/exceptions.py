@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.models.exceptions import ExceptionLabel, ExceptionSeverity, ExceptionStatus
+from app.schemas.common import StrictInput
 from app.schemas.finance import Notes, Ref, UserRef
 
 
@@ -46,13 +47,13 @@ class ExceptionOut(BaseModel):
     severity_basis: dict[str, Any] | None = None
 
 
-class ReviewIn(BaseModel):
+class ReviewIn(StrictInput):
     status: ExceptionStatus
     notes: Notes | None = None
     resolution: Notes | None = None
 
 
-class RunIn(BaseModel):
+class RunIn(StrictInput):
     days: int | None = Field(default=None, ge=1, le=31)
 
 

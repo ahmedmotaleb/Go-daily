@@ -261,6 +261,8 @@ def reject(db: Session, *, actor: User, expense_id: uuid.UUID, reason: str) -> E
 
 
 def _void(db: Session, expense: Expense, actor: User, reason: str) -> None:
+    if expense.status is RecordStatus.APPROVED:
+        driver_ledger.ensure_source_open(db, LedgerSource.EXPENSE, expense.id)
     previous = fc.void(expense, actor, reason)
     if previous is RecordStatus.APPROVED:
         driver_ledger.void_source(db, LedgerSource.EXPENSE, expense.id, actor, reason)

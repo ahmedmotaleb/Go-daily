@@ -6,16 +6,16 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import AwareDatetime, BaseModel, StringConstraints
+from pydantic import AwareDatetime, StringConstraints
 
 from app.models.assignment import AssignmentRole
-from app.schemas.common import ORMModel
+from app.schemas.common import ORMModel, StrictInput
 
 Notes = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
 
 
-class AssignmentCreate(BaseModel):
+class AssignmentCreate(StrictInput):
     driver_id: uuid.UUID
     vehicle_id: uuid.UUID
     role: AssignmentRole = AssignmentRole.PRIMARY
@@ -26,12 +26,12 @@ class AssignmentCreate(BaseModel):
     replace_current: bool = False
 
 
-class AssignmentEnd(BaseModel):
+class AssignmentEnd(StrictInput):
     ends_at: AwareDatetime | None = None
     notes: Notes | None = None
 
 
-class AssignmentCorrection(BaseModel):
+class AssignmentCorrection(StrictInput):
     starts_at: AwareDatetime | None = None
     ends_at: AwareDatetime | None = None
     notes: Notes | None = None

@@ -50,7 +50,7 @@ from app.schemas.shift import (
     ShiftStart,
     ShiftUpdate,
 )
-from app.services import audit, route_events, school_runs
+from app.services import audit, route_events, school_runs, tracking
 from app.services.common import paginate
 from app.services.expiry import ExpiryStatus, expiry_status
 from app.services.operations import get_operation_type, validate_route_for_type
@@ -531,6 +531,7 @@ def end_shift(
     shift.status = ShiftStatus.COMPLETED
     shift.ended_at = ended_at
     shift.end_odometer_km = data.end_odometer_km
+    tracking.store_track_summary(db, shift.id)
     shift.ended_by_id = actor.id
     if data.notes:
         shift.notes = f"{shift.notes}\n{data.notes}" if shift.notes else data.notes
