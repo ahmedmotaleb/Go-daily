@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { boundId } from "@/lib/bound";
 import { errorToFormState, formValues } from "@/lib/form-state";
 import type { FormState } from "@/lib/forms";
-import { compact, datetime, int, text } from "@/lib/parse";
+import { checkbox, compact, datetime, decimal, int, text } from "@/lib/parse";
 import type { Shift } from "@/lib/types";
 
 /** "typeId|routeId" (route optional) from the combined operation select. */
@@ -85,6 +85,38 @@ export async function startShiftAction(
     }),
     formValues(formData),
   );
+}
+
+/** The close-out the driver forgot, entered by the office. */
+export async function closeOutShiftAction(
+  shiftId: string,
+  _: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  shiftId = boundId(shiftId);
+  try {
+    await api.post(
+      `/cash/shifts/${shiftId}/closeout`,
+      compact({
+        end_odometer_km: int(formData, "end_odometer_km"),
+        collection_amount: decimal(formData, "collection_amount"),
+        ride_hailing_amount: decimal(formData, "ride_hailing_amount"),
+        gas_amount: decimal(formData, "gas_amount"),
+        gas_quantity: decimal(formData, "gas_quantity"),
+        gasoline_amount: decimal(formData, "gasoline_amount"),
+        gasoline_quantity: decimal(formData, "gasoline_quantity"),
+        toll_amount: decimal(formData, "toll_amount"),
+        day_off: checkbox(formData, "day_off"),
+        notes: text(formData, "notes"),
+      }),
+    );
+  } catch (error) {
+    return errorToFormState(error, formValues(formData));
+  }
+  refresh(shiftId);
+  revalidatePath("/cash");
+  revalidatePath("/profit", "layout");
+  redirect(`/shifts/${shiftId}?notice=closed_out`);
 }
 
 export async function endShiftAction(

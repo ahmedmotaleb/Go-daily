@@ -48,7 +48,7 @@ from app.schemas.finance import (
     StatementCreate,
     StatementFields,
 )
-from app.services import audit, revenue, tracking
+from app.services import audit, period_locks, revenue, tracking
 from app.services import finance_common as fc
 from app.services.common import apply_changes, paginate
 
@@ -197,6 +197,7 @@ def _new(
         corrects_id=corrects.id if corrects else None,
     )
     db.add(statement)
+    fc.ensure_open(statement, creating=True)
     db.flush()
     _validate(db, statement)
     return statement
@@ -268,6 +269,7 @@ def _generate_revenue(db: Session, s: RideHailingStatement, actor: User) -> Reve
 
 
 def _approve(db: Session, s: RideHailingStatement, actor: User, note: str | None) -> None:
+    period_locks.refuse_statement(db, s)
     fc.approve(s, actor, note)
     entry = _generate_revenue(db, s, actor)
     audit.record(
@@ -503,10 +505,13 @@ def _activity(
     days: dict[tuple[uuid.UUID, uuid.UUID, date], DayActivity] = {}
     shifts: dict[uuid.UUID, Shift] = {}
     now = utcnow()
+    driver_entered = period_locks.DriverEnteredDays(db, date_from, date_to)
     for session, shift in db.execute(stmt).all():
         if session.status is SessionStatus.CANCELLED:
             continue
         key = (shift.driver_id, shift.vehicle_id, to_local_date(session.started_at))
+        if key[1:] in driver_entered:
+            continue  # income comes from the close-out: no statement is expected
         day = days.setdefault(key, DayActivity(shift_ids=set()))
         day.shift_ids.add(shift.id)
         ended = session.ended_at or now

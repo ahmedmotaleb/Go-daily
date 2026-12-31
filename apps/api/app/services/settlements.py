@@ -53,7 +53,7 @@ from app.models.shift import Shift, ShiftStatus
 from app.models.user import AuthSession, User
 from app.schemas.common import PageParams
 from app.schemas.finance import SettlementCreate
-from app.services import audit, driver_ledger, reauth
+from app.services import audit, driver_ledger, period_locks, reauth
 from app.services import finance_common as fc
 from app.services.common import paginate
 
@@ -299,10 +299,11 @@ def get(db: Session, settlement_id: uuid.UUID, *, lock: bool = False) -> DriverS
     return fc.fetch(db, DriverSettlement, settlement_id, "التسوية غير موجودة", lock=lock)
 
 
-def _finalized_overlap(
-    db: Session, driver_id: uuid.UUID, start: date, end: date
-) -> DriverSettlement | None:
-    return db.scalar(
+def _finalized_overlap(db: Session, driver_id: uuid.UUID, start: date, end: date) -> bool:
+    """Days already settled, here or by a closed profit-share week."""
+    if period_locks.week_closed(db, driver_id, start, end):
+        return True
+    found = db.scalar(
         select(DriverSettlement).where(
             DriverSettlement.driver_id == driver_id,
             DriverSettlement.status.in_(POSTED_SETTLEMENTS),
@@ -310,6 +311,7 @@ def _finalized_overlap(
             DriverSettlement.period_end >= start,
         )
     )
+    return found is not None
 
 
 def create_draft(db: Session, *, actor: User, data: SettlementCreate) -> DriverSettlement:

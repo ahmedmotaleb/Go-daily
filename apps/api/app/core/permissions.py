@@ -69,6 +69,11 @@ class Permission(StrEnum):
     # End-of-shift close-outs and the cash drivers hand over.
     CASH_READ = "cash:read"
     CASH_COLLECT = "cash:collect"
+    # Profit terms, shareholders, pools and their percentages.
+    OWNERSHIP_READ = "ownership:read"
+    OWNERSHIP_MANAGE = "ownership:manage"
+    # Close a month for the shareholders and record what was paid or reinvested.
+    PROFIT_DISTRIBUTE = "profit:distribute"
 
 
 P = Permission
@@ -123,6 +128,8 @@ _ACCOUNTANT = frozenset(
         P.PROFITABILITY_READ,
         P.CASH_READ,
         P.CASH_COLLECT,
+        P.OWNERSHIP_READ,
+        P.PROFIT_DISTRIBUTE,
         P.EXCEPTIONS_READ,
         P.EXCEPTIONS_REVIEW,
         P.MAINTENANCE_READ,

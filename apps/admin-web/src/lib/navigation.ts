@@ -82,6 +82,30 @@ export const NAV_ITEMS: NavItem[] = [
     permission: "expenses:read",
   },
   {
+    href: "/profit/days",
+    label: "مراجعة الأيام",
+    icon: "review",
+    allOf: ["revenue:read", "expenses:read"],
+  },
+  {
+    href: "/profit/weeks",
+    label: "التسوية الأسبوعية للسائقين",
+    icon: "wallet",
+    permission: "settlements:read",
+  },
+  {
+    href: "/profit/months",
+    label: "توزيع أرباح المساهمين",
+    icon: "profit",
+    permission: "ownership:read",
+  },
+  {
+    href: "/profit/owners",
+    label: "الملاك ومجموعات المركبات",
+    icon: "users",
+    permission: "ownership:read",
+  },
+  {
     href: "/finance/settlements",
     label: "التسويات",
     icon: "wallet",

@@ -1,6 +1,14 @@
 export type ReportColumnType = "text" | "number" | "money" | "date" | "datetime" | "minutes" | "km";
 export type ReportFilter =
-  "vehicle" | "driver" | "operation_type" | "route" | "fuel_type" | "category" | "period";
+  | "vehicle"
+  | "driver"
+  | "operation_type"
+  | "route"
+  | "fuel_type"
+  | "category"
+  | "period"
+  | "pool"
+  | "shareholder";
 
 export type ReportInfo = {
   code: string;
@@ -35,6 +43,8 @@ export const FILTER_PARAM: Record<ReportFilter, string> = {
   fuel_type: "fuel_type_id",
   category: "category_id",
   period: "period",
+  pool: "pool_id",
+  shareholder: "shareholder_id",
 };
 
 /** Grouping choices for period-based reports (fuel efficiency). */

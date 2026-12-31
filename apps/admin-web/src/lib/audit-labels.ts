@@ -46,6 +46,24 @@ export const ACTION_LABELS: Record<string, string> = {
   "compensation_plan.closed": "إغلاق خطة أجر",
   "driver_settlement.finalized": "اعتماد التسوية",
   "driver_settlement.recalculated": "إعادة حساب التسوية",
+  "vehicle_day_log.opened": "فتح اليوم للمراجعة",
+  "vehicle_day_log.approved": "اعتماد اليوم",
+  "vehicle_day_log.edited_and_approved": "تعديل اليوم واعتماده",
+  "vehicle_day_log.edited": "تعديل اليوم دون اعتماد",
+  "vehicle_day_log.returned": "إعادة اليوم للسائق",
+  "vehicle_day_log.reopened": "إعادة فتح اليوم",
+  "vehicle_day_log.updated": "تعديل حالة اليوم",
+  "vehicle_profit_terms.set": "شروط توزيع أرباح",
+  "vehicle_profit_terms.ended": "إنهاء توزيع الأرباح",
+  "ownership.set": "تعديل نسب الملاك",
+  "vehicle_pool.vehicle_added": "إضافة مركبة للمجموعة",
+  "vehicle_pool.vehicle_removed": "إخراج مركبة من المجموعة",
+  "weekly_driver_close.closed": "إقفال أسبوع السائق",
+  "weekly_driver_close.paid": "صرف أسبوع السائق",
+  "weekly_driver_close.voided": "إلغاء إقفال الأسبوع",
+  "monthly_shareholder_close.closed": "إقفال شهر المساهمين",
+  "monthly_shareholder_close.voided": "إلغاء إقفال الشهر",
+  "shareholder_distribution.allocated": "تسجيل صرف أو إعادة استثمار",
 };
 
 /** Records whose actions are `<entity>.<verb>` with the shared review lifecycle. */
@@ -62,6 +80,8 @@ const ENTITY_LABELS: Record<string, string> = {
   ride_hailing_platform: "منصة نقل ذكي",
   operation_type: "نوع تشغيل",
   vehicle_type: "نوع مركبة",
+  shareholder: "مساهم",
+  vehicle_pool: "مجموعة مركبات",
 };
 
 const VERB_LABELS: Record<string, string> = {
@@ -127,6 +147,14 @@ export const FIELD_LABELS: Record<string, string> = {
   baseline_km: "آخر تنفيذ معروف (كم)",
   baseline_date: "تاريخ آخر تنفيذ معروف",
   resolution: "النتيجة",
+  amount: "المبلغ",
+  total_amount: "المبلغ",
+  scope: "على من",
+  category_id: "التصنيف",
+  day_status: "حالة اليوم",
+  ownership: "نسب الملاك",
+  paid_out_amount: "تم صرفه",
+  reinvested_amount: "إعادة استثمار",
 };
 
 export function actionLabel(action: string): string {

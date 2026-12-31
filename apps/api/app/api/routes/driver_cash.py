@@ -7,6 +7,7 @@ Everything is scoped to the logged-in driver. Writes accept an
 from __future__ import annotations
 
 import uuid
+from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, Query, Request, UploadFile, status
@@ -18,9 +19,11 @@ from app.core.time import local_today
 from app.models.attachment import AttachmentKind, AttachmentOwner
 from app.models.cash import ShiftCloseout
 from app.models.finance import RecordSource
+from app.models.profit import RevenueSource
 from app.schemas.cash import CashAccountOut, CloseoutIn, CloseoutOut, DayOffIn, DayOffOut, PhotoOut
+from app.schemas.profit import CloseoutCategoryOut, CloseoutOptionsOut
 from app.services import attachments as attachments_service
-from app.services import cash, cash_views, day_offs, idempotency
+from app.services import cash, cash_views, day_offs, expenses, idempotency, profit_data
 
 router = APIRouter(prefix="/driver", tags=["driver-app"])
 
@@ -166,6 +169,74 @@ def submit_closeout(
         method="POST",
         path=request.url.path,
         body=body.model_dump(mode="json"),
+        status_code=201,
+        action=action,
+    )
+    return result
+
+
+@router.get("/closeout-options", response_model=CloseoutOptionsOut)
+def closeout_options(
+    vehicle_id: uuid.UUID, _: CurrentDriver, db: DbSession, day: date | None = None
+) -> CloseoutOptionsOut:
+    """What the close-out form offers for this vehicle («+ إضافة مصروف»)."""
+    terms = profit_data.terms_in_force(db, vehicle_id, day or local_today())
+    if terms is None:
+        return CloseoutOptionsOut(profit_sharing=False, driver_entered=False, categories=[])
+    return CloseoutOptionsOut(
+        profit_sharing=True,
+        driver_entered=terms.revenue_source is RevenueSource.DRIVER_ENTERED,
+        categories=[
+            CloseoutCategoryOut(id=c.id, code=c.code, name=c.name_ar, default_scope=c.default_scope)
+            for c in expenses.list_categories(db)
+        ],
+    )
+
+
+@router.post(
+    "/closeouts/{closeout_id}/items/{expense_id}/receipt",
+    response_model=PhotoOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_item_receipt(
+    closeout_id: uuid.UUID,
+    expense_id: uuid.UUID,
+    file: UploadFile,
+    request: Request,
+    driver: CurrentDriver,
+    user: CurrentDriverUser,
+    db: DbSession,
+    idempotency_key: IdempotencyKey = None,
+) -> Any:
+    """Photo of one extra expense of the driver's own close-out."""
+    data = await read_limited(file)
+
+    def action() -> PhotoOut:
+        closeout = db.get(ShiftCloseout, closeout_id)
+        if (
+            closeout is None
+            or closeout.driver_id != driver.id
+            or closeout.voided_at is not None
+            or expense_id not in {i.expense_id for i in closeout.items}
+        ):
+            raise NotFoundError("المصروف غير موجود في هذا التقفيل")
+        attachment, _ = attachments_service.upload(
+            db,
+            actor=user,
+            owner_type=AttachmentOwner.EXPENSE,
+            owner_id=expense_id,
+            data=data,
+            filename=file.filename,
+        )
+        return PhotoOut(attachment_id=attachment.id, created_at=attachment.created_at)
+
+    result, _ = idempotency.run_idempotent(
+        db,
+        user=user,
+        key=idempotency_key,
+        method="POST",
+        path=request.url.path,
+        body=idempotency.upload_fingerprint(data, file.filename),
         status_code=201,
         action=action,
     )

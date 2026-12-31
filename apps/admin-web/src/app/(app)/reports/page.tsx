@@ -17,7 +17,7 @@ export default async function ReportsPage() {
     <>
       <PageHeader
         title="التقارير"
-        description="كل إجمالي في التقارير مجموع للسجلات المعروضة تحته، ويمكن تنزيله كملف CSV يفتح في Excel."
+        description="كل إجمالي في التقارير مجموع للسجلات المعروضة تحته، ويمكن تنزيله كملف Excel أو CSV أو طباعته."
       />
       {reports.length === 0 ? (
         <EmptyState title="لا توجد تقارير متاحة لصلاحياتك" />

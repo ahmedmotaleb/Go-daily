@@ -373,9 +373,39 @@ data class CloseoutRequest(
     @SerialName("maintenance_kind") val maintenanceKind: String = "NONE",
     @SerialName("maintenance_amount") val maintenanceAmount: String = "0",
     @SerialName("maintenance_note") val maintenanceNote: String? = null,
+    /** «+ إضافة مصروف» lines; only for vehicles that share profit. */
+    val items: List<CloseoutItem> = emptyList(),
+    /** «إجازة»: a day off on which the vehicle still worked part of the day. */
+    @SerialName("day_off") val dayOff: Boolean = false,
     val notes: String? = null,
     @SerialName("client_entry_id") val clientEntryId: String? = null,
     @SerialName("recorded_at") val recordedAt: String? = null,
+)
+
+@Serializable
+data class CloseoutItem(
+    @SerialName("category_id") val categoryId: String,
+    /** SHARED_OPERATING, OWNER_MAINTENANCE or DRIVER_ONLY. */
+    val scope: String,
+    val amount: String,
+    val notes: String? = null,
+)
+
+/** What the close-out form offers for a vehicle; the defaults are the plain form. */
+@Serializable
+data class CloseoutOptions(
+    @SerialName("profit_sharing") val profitSharing: Boolean = false,
+    /** The collection is the revenue: no platform statement, so no ride-hailing part is asked. */
+    @SerialName("driver_entered") val driverEntered: Boolean = false,
+    val categories: List<CloseoutCategory> = emptyList(),
+)
+
+@Serializable
+data class CloseoutCategory(
+    val id: String,
+    val code: String,
+    val name: String,
+    @SerialName("default_scope") val defaultScope: String,
 )
 
 @Serializable
@@ -386,6 +416,8 @@ data class CloseoutLine(
     val unit: String? = null,
     val amount: String,
     @SerialName("record_status") val recordStatus: String? = null,
+    /** The expense record behind an extra item; its photo is uploaded to it. */
+    @SerialName("expense_id") val expenseId: String? = null,
     val deducted: Boolean,
 )
 
@@ -430,6 +462,53 @@ data class AccountDay(
     val collection: CashCollection? = null,
 )
 
+@Serializable
+data class SentItem(
+    val category: CloseoutCategory,
+    val scope: String,
+    val amount: String,
+    val notes: String? = null,
+)
+
+@Serializable
+data class SentValues(
+    @SerialName("collection_amount") val collectionAmount: String? = null,
+    @SerialName("ride_hailing_amount") val rideHailingAmount: String? = null,
+    @SerialName("gas_quantity") val gasQuantity: String? = null,
+    @SerialName("gas_amount") val gasAmount: String? = null,
+    @SerialName("gasoline_quantity") val gasolineQuantity: String? = null,
+    @SerialName("gasoline_amount") val gasolineAmount: String? = null,
+    @SerialName("toll_amount") val tollAmount: String? = null,
+    @SerialName("maintenance_kind") val maintenanceKind: String = "NONE",
+    @SerialName("maintenance_amount") val maintenanceAmount: String? = null,
+    @SerialName("maintenance_note") val maintenanceNote: String? = null,
+    val items: List<SentItem> = emptyList(),
+    @SerialName("day_off") val dayOff: Boolean = false,
+)
+
+/** A close-out the office sent back: the driver corrects it and sends it again. */
+@Serializable
+data class ReturnedCloseout(
+    @SerialName("shift_id") val shiftId: String,
+    @Serializable(LocalDateSerializer::class) val day: LocalDate,
+    @SerialName("vehicle_id") val vehicleId: String,
+    val vehicle: String,
+    @SerialName("plate_number") val plateNumber: String,
+    @SerialName("end_odometer_km") val endOdometerKm: Int,
+    @SerialName("asks_ride_hailing") val asksRideHailing: Boolean = false,
+    val reason: String,
+    /** What was sent the first time, to fill the form with. */
+    val sent: SentValues? = null,
+) {
+    /** The ended shift the close-out form needs (it may be from an earlier day). */
+    fun asShift(): Shift = Shift(
+        id = shiftId,
+        vehicle = VehicleRef(vehicleId, vehicle, plateNumber),
+        status = "COMPLETED",
+        endOdometerKm = endOdometerKm,
+    )
+}
+
 /** «حسابي مع الإدارة». */
 @Serializable
 data class CashAccount(
@@ -442,4 +521,5 @@ data class CashAccount(
     val days: List<AccountDay> = emptyList(),
     @SerialName("today_day_off") val todayDayOff: DayOff? = null,
     @SerialName("today_closeout") val todayCloseout: Closeout? = null,
+    val returned: List<ReturnedCloseout> = emptyList(),
 )

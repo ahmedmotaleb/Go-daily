@@ -315,6 +315,23 @@ class OkHttpDriverApiTest {
         }
 
     @Test
+    fun `close-out options and item photos use their own paths`() = runTest {
+        respond(
+            200,
+            """{"profit_sharing":true,"driver_entered":true,
+               "categories":[{"id":"k1","code":"CAR_WASH","name":"غسيل","default_scope":"SHARED_OPERATING"}]}""",
+        )
+        assertEquals("CAR_WASH", api.closeoutOptions("v1", "2026-11-07").categories.single().code)
+        respond(201, """{"attachment_id":"a1","created_at":"2026-11-07T08:00:00Z"}""")
+        api.uploadCloseoutItemReceipt("c1", "e1", byteArrayOf(1), "item-1")
+        assertEquals(
+            "/api/v1/driver/closeout-options?vehicle_id=v1&day=2026-11-07",
+            server.takeRequest().url.let { "${it.encodedPath}?${it.encodedQuery}" },
+        )
+        assertEquals("/api/v1/driver/closeouts/c1/items/e1/receipt", server.takeRequest().url.encodedPath)
+    }
+
+    @Test
     fun `catalog includes fuel types and tolerates older servers without them`() = runTest {
         respond(
             200,

@@ -174,7 +174,7 @@ export function AppNav({
       </aside>
 
       {/* Mobile top bar + drawer */}
-      <div className="flex items-center justify-between bg-sidebar px-4 py-3 lg:hidden">
+      <div className="flex items-center justify-between bg-sidebar px-4 py-3 lg:hidden print:hidden">
         <Logo inverted width={96} />
         <button
           type="button"

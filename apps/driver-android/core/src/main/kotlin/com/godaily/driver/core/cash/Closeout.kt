@@ -1,6 +1,10 @@
 package com.godaily.driver.core.cash
 
+import com.godaily.driver.core.api.CloseoutCategory
+import com.godaily.driver.core.api.CloseoutItem
+import com.godaily.driver.core.api.CloseoutOptions
 import com.godaily.driver.core.api.CloseoutRequest
+import com.godaily.driver.core.api.SentValues
 import com.godaily.driver.core.api.Shift
 import com.godaily.driver.core.text.OdometerInput
 import com.godaily.driver.core.text.normalizeDigits
@@ -9,6 +13,34 @@ import java.math.BigDecimal
 import java.util.Locale
 
 enum class MaintenanceKind { NONE, OIL_CHANGE, MAINTENANCE }
+
+/** Who bears an expense; names match the API. */
+enum class ExpenseScope(val label: String) {
+    /** Deducted before the driver's and the company's shares. */
+    SHARED_OPERATING("مشترك"),
+
+    /** Deducted from the company's share only. */
+    OWNER_MAINTENANCE("على المالك"),
+
+    /** Fines and accidents: the driver's own, never deducted from the day. */
+    DRIVER_ONLY("على السائق"),
+}
+
+/** One «+ إضافة مصروف» line as typed. */
+data class ItemDraft(
+    val category: CloseoutCategory? = null,
+    val scope: ExpenseScope = ExpenseScope.SHARED_OPERATING,
+    val amount: String = "",
+    val note: String = "",
+    /** Where the receipt photo is on the phone, until the close-out is saved. */
+    val photo: String? = null,
+) {
+    /** Choosing a category also sets who usually bears it; the driver can change it. */
+    fun withCategory(chosen: CloseoutCategory): ItemDraft = copy(
+        category = chosen,
+        scope = ExpenseScope.entries.firstOrNull { it.name == chosen.defaultScope } ?: scope,
+    )
+}
 
 /** What the driver typed on «تقفيل الوردية» (raw text, as on screen). */
 data class CloseoutDraft(
@@ -24,7 +56,40 @@ data class CloseoutDraft(
     val maintenanceKind: MaintenanceKind = MaintenanceKind.NONE,
     val maintenanceAmount: String = "",
     val maintenanceNote: String = "",
+    /** Vehicles that share profit: extra expenses replace the maintenance choice. */
+    val items: List<ItemDraft> = emptyList(),
+    val dayOff: Boolean = false,
 )
+
+/**
+ * The form as it was sent, for a close-out the office returned. Photos are not
+ * carried over: they belong to the cancelled records.
+ */
+fun SentValues.toDraft(): CloseoutDraft {
+    fun typed(value: String?) = value?.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString().orEmpty()
+    fun optional(value: String?) = typed(value).takeIf { it != "0" }.orEmpty()
+    return CloseoutDraft(
+        collection = typed(collectionAmount),
+        rideHailing = typed(rideHailingAmount),
+        gasQuantity = optional(gasQuantity),
+        gasAmount = optional(gasAmount),
+        gasolineQuantity = optional(gasolineQuantity),
+        gasolineAmount = optional(gasolineAmount),
+        toll = typed(tollAmount),
+        maintenanceKind = MaintenanceKind.entries.firstOrNull { it.name == maintenanceKind } ?: MaintenanceKind.NONE,
+        maintenanceAmount = optional(maintenanceAmount),
+        maintenanceNote = maintenanceNote.orEmpty(),
+        items = items.map { item ->
+            ItemDraft(
+                category = item.category,
+                scope = ExpenseScope.entries.firstOrNull { it.name == item.scope } ?: ExpenseScope.SHARED_OPERATING,
+                amount = typed(item.amount),
+                note = item.notes.orEmpty(),
+            )
+        },
+        dayOff = dayOff,
+    )
+}
 
 sealed interface CloseoutCheck {
     data class Valid(val request: CloseoutRequest) : CloseoutCheck
@@ -33,9 +98,20 @@ sealed interface CloseoutCheck {
     data class Invalid(val errors: Map<String, String>) : CloseoutCheck
 }
 
-data class CloseoutTotals(val collection: BigDecimal, val expenses: BigDecimal) {
+data class CloseoutTotals(
+    val collection: BigDecimal,
+    /** Everything deducted from the cash: shared and owner expenses, not the driver's own. */
+    val expenses: BigDecimal,
+    val ownerExpenses: BigDecimal = BigDecimal.ZERO,
+    val driverExpenses: BigDecimal = BigDecimal.ZERO,
+) {
     /** What the driver hands over (negative: the company owes the driver). */
     val net: BigDecimal get() = collection - expenses
+
+    val sharedExpenses: BigDecimal get() = expenses - ownerExpenses
+
+    /** «باقي التشغيل»: what the shares are computed from; negative when the day lost money. */
+    val operatingRemainder: BigDecimal get() = collection - sharedExpenses
 }
 
 private val MONEY = Regex("""^\d{1,9}(\.\d{1,2})?$""")
@@ -51,8 +127,20 @@ private fun number(raw: String, pattern: Regex): BigDecimal? {
 }
 
 /** Live summary while typing: blank or unfinished fields count as zero. */
-fun closeoutTotals(draft: CloseoutDraft): CloseoutTotals {
+fun closeoutTotals(draft: CloseoutDraft, options: CloseoutOptions = CloseoutOptions()): CloseoutTotals {
     fun amount(raw: String) = number(raw, MONEY) ?: BigDecimal.ZERO
+    if (options.profitSharing) {
+        fun items(scope: ExpenseScope) =
+            draft.items.filter { it.scope == scope }.fold(BigDecimal.ZERO) { sum, i -> sum + amount(i.amount) }
+        val owner = items(ExpenseScope.OWNER_MAINTENANCE)
+        return CloseoutTotals(
+            collection = amount(draft.collection),
+            expenses = amount(draft.gasAmount) + amount(draft.gasolineAmount) + amount(draft.toll) +
+                items(ExpenseScope.SHARED_OPERATING) + owner,
+            ownerExpenses = owner,
+            driverExpenses = items(ExpenseScope.DRIVER_ONLY),
+        )
+    }
     val maintenance =
         if (draft.maintenanceKind == MaintenanceKind.NONE) BigDecimal.ZERO else amount(draft.maintenanceAmount)
     return CloseoutTotals(
@@ -81,8 +169,11 @@ fun checkCloseout(
     startOdometerKm: Int?,
     fixedEndOdometerKm: Int? = null,
     mixedRideHailing: Boolean = false,
+    options: CloseoutOptions = CloseoutOptions(),
 ): CloseoutCheck {
     val errors = linkedMapOf<String, String>()
+    val sharing = options.profitSharing
+    val maintenanceKind = if (sharing) MaintenanceKind.NONE else draft.maintenanceKind
 
     val endKm = fixedEndOdometerKm ?: when (val r = parseOdometer(draft.endOdometer, startOdometerKm)) {
         is OdometerInput.Valid -> r.km
@@ -115,8 +206,8 @@ fun checkCloseout(
         return BigDecimal(text)
     }
 
-    val collection = money(draft.collection, "collection_amount", "إجمالي التحصيل", required = true)
-    val rideHailing = if (mixedRideHailing) {
+    val collection = money(draft.collection, "collection_amount", "إجمالي التحصيل", required = !sharing)
+    val rideHailing = if (mixedRideHailing && !options.driverEntered) {
         money(draft.rideHailing, "ride_hailing_amount", "تحصيل النقل الذكي", required = true)
     } else {
         null
@@ -128,7 +219,7 @@ fun checkCloseout(
     val gasQty = quantity(draft.gasQuantity, "gas_quantity", "كمية الغاز")
     val gasoline = money(draft.gasolineAmount, "gasoline_amount", "مبلغ البنزين", required = false)
     val gasolineQty = quantity(draft.gasolineQuantity, "gasoline_quantity", "كمية البنزين")
-    val toll = money(draft.toll, "toll_amount", "مبلغ الكارتة", required = true)
+    val toll = money(draft.toll, "toll_amount", "مبلغ الكارتة", required = !sharing)
 
     for ((amount, qty, prefix, label) in listOf(
         FuelLine(gas, gasQty, "gas", "الغاز"),
@@ -146,12 +237,30 @@ fun checkCloseout(
 
     var maintenance: BigDecimal? = BigDecimal.ZERO
     val note = draft.maintenanceNote.trim()
-    if (draft.maintenanceKind != MaintenanceKind.NONE) {
+    if (maintenanceKind != MaintenanceKind.NONE) {
         maintenance = money(draft.maintenanceAmount, "maintenance_amount", "تكلفة الصيانة", required = true)
         if (maintenance != null && maintenance.signum() == 0) {
             errors["maintenance_amount"] = "أدخل تكلفة الصيانة"
         }
         if (note.isEmpty()) errors["maintenance_note"] = "اكتب إيه اللي اتعمل في الصيانة"
+    }
+
+    val items = mutableListOf<CloseoutItem>()
+    if (sharing) {
+        draft.items.forEachIndexed { i, item ->
+            val category = item.category
+            if (category == null) errors["items.$i.category_id"] = "اختر نوع المصروف"
+            val amount = money(item.amount, "items.$i.amount", "مبلغ المصروف", required = true)
+            if (amount != null && amount.signum() == 0) errors["items.$i.amount"] = "أدخل مبلغ المصروف"
+            if (category != null && amount != null) {
+                items += CloseoutItem(
+                    categoryId = category.id,
+                    scope = item.scope.name,
+                    amount = amount.toPlainString(),
+                    notes = item.note.trim().ifEmpty { null },
+                )
+            }
+        }
     }
 
     if (errors.isNotEmpty() || endKm == null || collection == null || toll == null ||
@@ -169,9 +278,11 @@ fun checkCloseout(
             gasolineQuantity = if (gasoline.signum() > 0) gasolineQty?.toPlainString() else null,
             gasolineAmount = gasoline.toPlainString(),
             tollAmount = toll.toPlainString(),
-            maintenanceKind = draft.maintenanceKind.name,
+            maintenanceKind = maintenanceKind.name,
             maintenanceAmount = maintenance.toPlainString(),
-            maintenanceNote = note.ifEmpty { null }?.takeIf { draft.maintenanceKind != MaintenanceKind.NONE },
+            maintenanceNote = note.ifEmpty { null }?.takeIf { maintenanceKind != MaintenanceKind.NONE },
+            items = items,
+            dayOff = sharing && draft.dayOff,
         ),
     )
 }

@@ -24,7 +24,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
     ? { "/exceptions": await openCases() }
     : {};
   return (
-    <div className="min-h-screen bg-background lg:flex">
+    <div className="min-h-screen bg-background lg:flex print:block">
       <AppNav
         items={items}
         badges={badges}
@@ -32,7 +32,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
         roleLabel={ROLE_LABELS_AR[user.role]}
       />
       <div className="min-w-0 flex-1">
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface px-4 py-3 sm:px-8">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface px-4 py-3 sm:px-8 print:hidden">
           <p className="text-[13px] text-ink-muted">{formatLongDate(new Date())}</p>
           <div className="flex items-center gap-2">
             {can(user, "notifications:read") ? <NotificationBell /> : null}

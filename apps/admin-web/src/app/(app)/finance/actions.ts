@@ -151,6 +151,7 @@ export async function saveExpenseAction(
 ): Promise<FormState> {
   const common = {
     category_id: text(formData, "category_id"),
+    scope: text(formData, "scope"),
     amount: decimal(formData, "amount"),
     occurred_at: datetime(formData, "occurred_at"),
     payment_method: text(formData, "payment_method"),
@@ -458,6 +459,7 @@ export async function createSettingAction(
           category: text(formData, "category"),
           default_unit: text(formData, "default_unit"),
           pnl_group: text(formData, "pnl_group"),
+          default_scope: text(formData, "default_scope"),
           interval_km: int(formData, "interval_km"),
           interval_days: int(formData, "interval_days"),
           consumable_type_id: text(formData, "consumable_type_id"),
@@ -533,6 +535,7 @@ export async function saveMaintenanceAction(
       vehicle_id: text(formData, "vehicle_id"),
       type_id: text(formData, "type_id"),
       performed_on: text(formData, "performed_on"),
+      scope: text(formData, "scope"),
       odometer_km: int(formData, "odometer_km"),
       vendor: text(formData, "vendor"),
       parts_cost: decimal(formData, "parts_cost") ?? "0",

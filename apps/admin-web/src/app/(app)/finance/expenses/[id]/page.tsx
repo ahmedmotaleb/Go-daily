@@ -14,6 +14,7 @@ import { EXPENSE_GROUP_LABELS, PAID_BY_LABELS, PAYMENT_METHOD_LABELS } from "@/l
 import { fleetOptions } from "@/lib/finance-refs";
 import type { Expense, ExpenseCategory } from "@/lib/finance-types";
 import { formatDateTime, formatMoney } from "@/lib/format";
+import { SCOPE_LABELS } from "@/lib/profit";
 
 export const metadata: Metadata = { title: "مصروف" };
 
@@ -56,6 +57,7 @@ export default async function ExpenseDetailPage({
               <DetailRow label="التصنيف">
                 {e.category.name_ar} ({EXPENSE_GROUP_LABELS[e.category.pnl_group]})
               </DetailRow>
+              <DetailRow label="على من">{SCOPE_LABELS[e.scope]}</DetailRow>
               <DetailRow label="المبلغ">
                 <span className="ltr-nums text-base font-bold">{formatMoney(e.amount)}</span>
               </DetailRow>

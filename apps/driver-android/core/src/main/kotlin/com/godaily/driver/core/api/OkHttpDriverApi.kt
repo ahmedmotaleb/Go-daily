@@ -191,6 +191,27 @@ class OkHttpDriverApi(
     ): PhotoUpload =
         upload("driver/closeouts/${segment(closeoutId)}/receipt", "receipt", image, contentType, idempotencyKey)
 
+    override suspend fun closeoutOptions(vehicleId: String, day: String?): CloseoutOptions =
+        get(
+            "driver/closeout-options?vehicle_id=${segment(vehicleId)}" +
+                if (day != null) "&day=${segment(day)}" else "",
+            CloseoutOptions.serializer(),
+        )
+
+    override suspend fun uploadCloseoutItemReceipt(
+        closeoutId: String,
+        expenseId: String,
+        image: ByteArray,
+        idempotencyKey: String,
+        contentType: String,
+    ): PhotoUpload = upload(
+        "driver/closeouts/${segment(closeoutId)}/items/${segment(expenseId)}/receipt",
+        "receipt",
+        image,
+        contentType,
+        idempotencyKey,
+    )
+
     override suspend fun account(): CashAccount = get("driver/account", CashAccount.serializer())
 
     private suspend fun upload(

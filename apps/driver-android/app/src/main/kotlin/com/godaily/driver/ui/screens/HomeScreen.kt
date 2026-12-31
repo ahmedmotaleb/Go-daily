@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.godaily.driver.BuildConfig
 import com.godaily.driver.R
+import com.godaily.driver.core.api.ReturnedCloseout
 import com.godaily.driver.core.api.Shift
 import com.godaily.driver.core.cash.collectionStatusLabel
 import com.godaily.driver.core.cash.egp
@@ -135,6 +136,7 @@ fun HomeScreen(state: UiState, vm: MainViewModel) {
                 if (state.pendingEnd) PendingEndCard(onRetry = vm::retrySync)
                 val kept = state.entries.filter { it.needsAttention() }
                 if (kept.isNotEmpty()) SavedEntriesCard(kept, state.busy, vm)
+                state.toSendAgain().forEach { ReturnedCard(it, state, vm) }
                 if (active != null) {
                     ActiveShift(active, state, vm, now)
                 } else {
@@ -615,8 +617,9 @@ private fun TodayCloseouts(state: UiState, vm: MainViewModel) {
     // Sent, or saved on the phone and waiting for the internet (shown in «محفوظ على الهاتف»).
     val closed = account.days.mapNotNull { it.closeout?.shiftId }.toSet() +
         state.entries.filter { it.kind == EntryKind.CLOSEOUT && it.state != EntryState.FAILED }.map { it.shiftId }
+    val returnedShifts = account.returned.map { it.shiftId }
     state.today
-        .filter { it.status == "COMPLETED" && it.id !in closed }
+        .filter { it.status == "COMPLETED" && it.id !in closed && it.id !in returnedShifts }
         .forEach { shift ->
             GdCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -633,6 +636,36 @@ private fun TodayCloseouts(state: UiState, vm: MainViewModel) {
                 PrimaryButton("إرسال تقفيل الوردية", { vm.openCloseout(shift) }, enabled = !state.busy, height = 52.dp)
             }
         }
+}
+
+/** Returned close-outs, less those already corrected and waiting for the internet. */
+private fun UiState.toSendAgain(): List<ReturnedCloseout> {
+    val queued = entries.filter { it.kind == EntryKind.CLOSEOUT && it.state == EntryState.PENDING }.map { it.shiftId }
+    return account?.returned.orEmpty().filter { it.shiftId !in queued }
+}
+
+/** A close-out the office sent back, with its reason; stays until it is sent again. */
+@Composable
+private fun ReturnedCard(returned: ReturnedCloseout, state: UiState, vm: MainViewModel) {
+    GdCard {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            IconTile(R.drawable.ic_alert, Brand.DangerSoft, Brand.Danger, size = 44.dp, shape = RoundedCornerShape(14.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("الإدارة أعادت لك تقفيل يوم", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("${returned.plateNumber} · ${returned.day}", fontSize = 12.sp, color = Brand.InkMuted)
+            }
+        }
+        Text("السبب: ${returned.reason}", fontSize = 14.sp, color = Brand.InkSoft)
+        PrimaryButton(
+            "تعديل التقفيل وإرساله",
+            {
+                val shift = state.today.firstOrNull { it.id == returned.shiftId } ?: returned.asShift()
+                vm.openCloseout(shift, returned)
+            },
+            enabled = !state.busy,
+            height = 52.dp,
+        )
+    }
 }
 
 /** «حسابي مع الإدارة» summary; opens the full account. */

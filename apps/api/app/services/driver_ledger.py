@@ -32,7 +32,7 @@ from app.models.finance import (
 from app.models.fleet import Vehicle
 from app.models.user import AuthSession, User
 from app.schemas.finance import LedgerEntryIn
-from app.services import audit, reauth
+from app.services import audit, period_locks, reauth
 from app.services import finance_common as fc
 
 ZERO = Decimal("0")
@@ -177,8 +177,8 @@ MANUAL_TYPES = frozenset(
 
 
 def in_settled_period(db: Session, driver_id: uuid.UUID, day: date) -> bool:
-    """Is this day inside a finalized or paid settlement of the driver?"""
-    return (
+    """Is this day inside a finalized or paid settlement, or a closed profit-share week?"""
+    return period_locks.week_closed(db, driver_id, day) or (
         db.scalar(
             select(DriverSettlement.id)
             .where(

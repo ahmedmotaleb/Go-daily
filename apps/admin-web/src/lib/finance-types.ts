@@ -1,3 +1,5 @@
+import type { ExpenseScope } from "./profit-types";
+
 /** Types for the finance API (Tasks 14-19). Money is always a decimal string. */
 
 export type RecordStatus = "SUBMITTED" | "APPROVED" | "REJECTED" | "VOIDED";
@@ -89,6 +91,7 @@ export type ExpenseCategory = {
   code: string;
   name_ar: string;
   pnl_group: ExpenseGroup;
+  default_scope: ExpenseScope;
   is_active: boolean;
   sort_order: number;
 };
@@ -99,6 +102,7 @@ export type Expense = Reviewable & {
   shift_id: string | null;
   session_id: string | null;
   category: ExpenseCategory;
+  scope: ExpenseScope;
   amount: string;
   occurred_at: string;
   vendor: string | null;

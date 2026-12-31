@@ -397,6 +397,50 @@ From the design «تطبيق السائق» and «تحصيل نقدية السا
 
 Tests: `test_driver_cash.py`; existing driver-app tests now send a start photo.
 
+### Profit sharing: daily review, weekly and monthly closes
+
+A vehicle joins by getting **profit terms** (`vehicle_profit_terms`: driver ratio, default 1/3, revenue source, optional daily target for information only). Vehicles without terms behave exactly as before.
+
+**Records.** Nothing is stored twice: the day's money stays in `RevenueEntry`, `FuelEntry`, `Expense` and `MaintenanceRecord`. `vehicle_day_logs` holds one row per vehicle and date (unique) with its review state. Every cost has a `scope`: `SHARED_OPERATING` (deducted before the split), `OWNER_MAINTENANCE` (company share only) or `DRIVER_ONLY` (fines and accidents: the driver's own, never in revenue, the remainder or the company share).
+
+**Arithmetic** is pure and exact in `app/services/profit_waterfall.py`: driver share = round half up (remainder × ratio), company share = remainder − driver share, so the two always add up. A negative remainder is never clamped. `profit_data.py` is the only reader that turns finance records into its input.
+
+**Revenue source** is per vehicle. `DRIVER_ENTERED`: the reviewed close-out is the revenue and statement approval is refused, so it can never be counted twice. `PLATFORM_STATEMENT`: a missing statement blocks the close.
+
+**Layers.** They read the same approved days and do not feed each other.
+
+| Layer | Service | Effect |
+|---|---|---|
+| Day | `day_logs.py` | Approve, edit and approve (reason; each field old → new in the audit log), return to the driver, reopen. Approval covers all of the day's records together. |
+| Week (Saturday–Friday), per driver | `weekly_closes.py` | Each driver gets the ratio of their own shifts' remainder, less `DRIVER_ONLY` costs the company paid. Posts the share and the charges to `DriverLedgerEntry`; a negative net stays in that ledger and offsets later weeks. |
+| Month, per vehicle or pool | `monthly_closes.py` | Company share − owner maintenance − loss brought forward → management fee (default 10%, only when positive) → distributable → shareholders. A loss is carried forward for that same vehicle or pool. |
+
+A pool is split per vehicle, then added up; the loss, fee and distribution are applied once to the total. The month is computed from its own days, so it can differ from the sum of its weeks by piastres of rounding.
+
+**Reinvestment.** `shareholder_distributions` is allocated as `paid_out + reinvested = distributable` (checked in the database). Allocations are append-only: undoing one adds a reversing row.
+
+**Ownership** (`ownership.py`) is versioned by month, shares must total exactly 100.00%, and pool membership also starts on the 1st. Each monthly close stores a snapshot of names, percentages and fee, so later changes never alter it.
+
+**Locks** (`period_locks.py`). Every finance write on a vehicle that shares profit takes a per-vehicle advisory lock and is refused for an approved day or closed period. Months close in order. Voiding a close needs a reason and a recent sign-in; a month cannot be voided while a later month is closed or an allocation stands.
+
+**Correcting mistakes.** No database access is ever needed.
+
+- *In review:* `edit_and_approve` changes amount, category, scope or driver, excludes a line, adds missing lines and sets the day status. It can also save without approving (`approve: false`).
+- *Approved, period open:* reopen the day with a reason, then edit it. An approved record is voided and replaced (`corrects_id`), and its ledger effect moves with it. Receipt photos of the original still show on the replacement.
+- *Period closed:* void the month, then the week, then reopen the day. Closing again builds new rows; the voided closes stay as history.
+- *Missing day:* a completed shift with no close-out blocks the close as `SHIFT_NOT_CLOSED_OUT`, with a link to `/shifts/[id]/closeout`, where the office closes out for the driver. A day with no shift is opened from the review queue.
+- *Returned to the driver:* `GET /driver/account` lists it with the reason and the values sent, so the form opens filled in. Sending again is a new close-out with a new client id.
+
+A driver-paid cost added in review joins the shift's close-out, so the cash board deducts it and a return voids it. Custody not tied to a close-out (`cash._other_custody`) leaves out corrections of a close-out's own revenue, which would otherwise be counted twice.
+
+**Known limits.** A driver on a compensation plan, or with a posted settlement in the same week, cannot be closed weekly (it would pay twice). Loss carry-forward does not move when a vehicle joins or leaves a pool.
+
+Driver app: `GET /driver/closeout-options` tells the form whether the vehicle shares profit. If it does, the form adds extra expenses with a scope and photo, a day-off choice and the remainder preview; otherwise it is the plain form. Older app versions keep working. Item photos are uploaded after the close-out is accepted, each to its own expense (`FinancialSync`, `EntryKind.ITEM_RECEIPT`).
+
+Reports: `driver_profit_settlement`, `vehicle_profit_statement`, `shareholder_statement`, `fleet_kpis` (`profit_reports.py`). All reports download as CSV or Excel and print to PDF from the browser.
+
+Tests: `test_profit_waterfall.py`, `test_profit_sharing.py`, `src/lib/profit.test.ts`, core `CloseoutTest` and `FinancialSyncTest`.
+
 ### Attachments (Task 24)
 
 - **Access (security audit M5):** every attachment route needs `attachments:read` or `attachments:write` *and* the owning record's read or write permission, and applies the 2FA-setup gate like `require_permissions`. A file the caller may not read answers 404, exactly like a missing one, so ids cannot be probed. Duplicate-file reports on upload name only records the uploader may read; drivers get none (the office sees the `DUPLICATE_FILE` case).

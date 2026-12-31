@@ -4,7 +4,13 @@ from app.models.assignment import AssignmentRole, DriverVehicleAssignment
 from app.models.attachment import Attachment, AttachmentKind, AttachmentOwner
 from app.models.audit import AuditLog
 from app.models.base import Base
-from app.models.cash import CashCollection, DriverDayOff, MaintenanceKind, ShiftCloseout
+from app.models.cash import (
+    CashCollection,
+    DriverDayOff,
+    MaintenanceKind,
+    ShiftCloseout,
+    ShiftCloseoutItem,
+)
 from app.models.driver import CompensationMethod, Driver, DriverCompensationPlan, EmploymentStatus
 from app.models.exceptions import (
     ExceptionLabel,
@@ -19,6 +25,7 @@ from app.models.finance import (
     Expense,
     ExpenseCategory,
     ExpenseGroup,
+    ExpenseScope,
     FuelCategory,
     FuelStation,
     FuelTransaction,
@@ -55,6 +62,24 @@ from app.models.operations import (
 )
 from app.models.passengers import CountConfidence, CountSource, PassengerCount
 from app.models.policy import PolicyVersion
+from app.models.profit import (
+    DayLogStatus,
+    DayStatus,
+    MonthlyCloseVehicle,
+    MonthlyShareholderClose,
+    OwnershipShare,
+    OwnershipVersion,
+    RevenueSource,
+    Shareholder,
+    ShareholderDistribution,
+    ShareholderReinvestmentEntry,
+    VehicleDayLog,
+    VehiclePool,
+    VehiclePoolMember,
+    VehicleProfitTerms,
+    WeeklyDriverClose,
+    WeeklyDriverCloseLine,
+)
 from app.models.route_events import (
     EventSource,
     EventStatus,
@@ -97,6 +122,8 @@ __all__ = [
     "CompensationMethod",
     "CountConfidence",
     "CountSource",
+    "DayLogStatus",
+    "DayStatus",
     "Driver",
     "DriverCompensationPlan",
     "DriverDayOff",
@@ -113,6 +140,7 @@ __all__ = [
     "Expense",
     "ExpenseCategory",
     "ExpenseGroup",
+    "ExpenseScope",
     "FuelCategory",
     "FuelStation",
     "FuelTransaction",
@@ -127,13 +155,17 @@ __all__ = [
     "MaintenanceRecord",
     "MaintenanceSchedule",
     "MaintenanceType",
+    "MonthlyCloseVehicle",
+    "MonthlyShareholderClose",
     "Notification",
     "NotificationSeverity",
     "OperationKind",
     "OperationSession",
     "OperationType",
     "OperationalException",
+    "OwnershipShare",
     "OwnershipStatus",
+    "OwnershipVersion",
     "PaidBy",
     "PassengerCount",
     "PaymentMethod",
@@ -149,6 +181,7 @@ __all__ = [
     "RevenueEntry",
     "RevenueKind",
     "RevenueReceipt",
+    "RevenueSource",
     "RideHailingImportBatch",
     "RideHailingPlatform",
     "RideHailingStatement",
@@ -162,8 +195,12 @@ __all__ = [
     "SchoolRunStatus",
     "SessionStatus",
     "SettlementStatus",
+    "Shareholder",
+    "ShareholderDistribution",
+    "ShareholderReinvestmentEntry",
     "Shift",
     "ShiftCloseout",
+    "ShiftCloseoutItem",
     "ShiftSource",
     "ShiftStatus",
     "ShiftTrackSummary",
@@ -177,6 +214,12 @@ __all__ = [
     "TripPattern",
     "User",
     "Vehicle",
+    "VehicleDayLog",
     "VehicleLatestPosition",
+    "VehiclePool",
+    "VehiclePoolMember",
+    "VehicleProfitTerms",
     "VehicleType",
+    "WeeklyDriverClose",
+    "WeeklyDriverCloseLine",
 ]

@@ -15,7 +15,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app.core.config import get_settings
 from app.core.errors import ConflictError, NotFoundError, PermissionDenied, field_error
@@ -32,6 +32,7 @@ from app.models.fleet import Vehicle
 from app.models.maintenance import MaintenanceRecord
 from app.models.shift import OperationSession, Shift
 from app.models.user import User
+from app.services import period_locks
 
 type Reviewable = (
     FuelTransaction | Expense | RevenueEntry | RideHailingStatement | MaintenanceRecord
@@ -72,12 +73,22 @@ def money(value: Decimal) -> Decimal:
     return value.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def ensure_open(record: Reviewable, *, creating: bool = False) -> None:
+    """The record's day is not approved or closed for profit sharing."""
+    db = object_session(record)
+    if db is not None:
+        period_locks.ensure_open(db, record, creating=creating)
+
+
 def ensure_editable(record: Reviewable) -> None:
     if record.status not in (RecordStatus.SUBMITTED, RecordStatus.REJECTED):
         raise ConflictError("لا يمكن تعديل سجل معتمد أو ملغي؛ استخدم التصحيح", code="record_locked")
+    ensure_open(record)
 
 
 def resubmit_if_rejected(record: Reviewable) -> None:
+    # Called after an edit: the record may have moved into a closed day.
+    ensure_open(record)
     if record.status is RecordStatus.REJECTED:
         record.status = RecordStatus.SUBMITTED
         record.reviewed_by_id = None
@@ -97,6 +108,7 @@ def record_amount(record: Reviewable) -> Decimal:
 def approve(record: Reviewable, actor: User, note: str | None) -> None:
     if record.status is not RecordStatus.SUBMITTED:
         raise ConflictError("يمكن اعتماد السجلات المقدمة فقط", code="invalid_state")
+    ensure_open(record)
     limit = get_settings().finance_block_self_approval_above
     if (
         limit is not None
@@ -115,6 +127,7 @@ def approve(record: Reviewable, actor: User, note: str | None) -> None:
 def reject(record: Reviewable, actor: User, reason: str) -> None:
     if record.status is not RecordStatus.SUBMITTED:
         raise ConflictError("يمكن رفض السجلات المقدمة فقط", code="invalid_state")
+    ensure_open(record)
     record.status = RecordStatus.REJECTED
     record.reviewed_by_id = actor.id
     record.reviewed_at = utcnow()
@@ -125,6 +138,8 @@ def void(record: Reviewable, actor: User, reason: str) -> RecordStatus:
     """Void the record; returns the status it had (side effects depend on it)."""
     if record.status is RecordStatus.VOIDED:
         raise ConflictError("السجل ملغي بالفعل", code="invalid_state")
+    if record.status is not RecordStatus.REJECTED:  # a rejected record is in no figure
+        ensure_open(record)
     previous = record.status
     record.status = RecordStatus.VOIDED
     record.voided_by_id = actor.id

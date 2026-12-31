@@ -1,5 +1,11 @@
 package com.godaily.driver.core.cash
 
+import com.godaily.driver.core.api.CloseoutCategory
+import com.godaily.driver.core.api.CloseoutItem
+import com.godaily.driver.core.api.CloseoutOptions
+import com.godaily.driver.core.api.GoDailyJson
+import com.godaily.driver.core.api.ReturnedCloseout
+import com.godaily.driver.core.api.SentValues
 import java.math.BigDecimal
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -104,6 +110,88 @@ class CloseoutTest {
             checkCloseout(full.copy(endOdometer = ""), startOdometerKm = 100, fixedEndOdometerKm = 188) as CloseoutCheck.Valid
             ).request
         assertEquals(188, request.endOdometerKm)
+    }
+
+    private val fine = CloseoutCategory("c-fine", "TRAFFIC_FINE", "مخالفات", "DRIVER_ONLY")
+    private val wash = CloseoutCategory("c-wash", "CAR_WASH", "غسيل", "SHARED_OPERATING")
+    private val sharing = CloseoutOptions(profitSharing = true, driverEntered = true, categories = listOf(fine, wash))
+    private val sharedDay = CloseoutDraft(
+        collection = "900",
+        gasQuantity = "10",
+        gasAmount = "100",
+        // Typed before the options arrived: not part of this form.
+        maintenanceKind = MaintenanceKind.OIL_CHANGE,
+        items = listOf(
+            ItemDraft(amount = "٥٠").withCategory(wash),
+            ItemDraft(amount = "200", note = " رادار ").withCategory(fine),
+            ItemDraft(category = wash, scope = ExpenseScope.OWNER_MAINTENANCE, amount = "300"),
+        ),
+        dayOff = true,
+    )
+
+    @Test
+    fun `the preview separates shared, owner and driver expenses`() {
+        val totals = closeoutTotals(sharedDay, sharing)
+        assertEquals(BigDecimal("150"), totals.sharedExpenses)
+        assertEquals(BigDecimal("750"), totals.operatingRemainder)
+        assertEquals(BigDecimal("200"), totals.driverExpenses)
+        // The driver pays the fine; it is not taken out of the cash.
+        assertEquals(BigDecimal("450"), totals.net)
+        assertEquals(BigDecimal("-100"), closeoutTotals(sharedDay.copy(collection = "50"), sharing).operatingRemainder)
+    }
+
+    @Test
+    fun `a profit-sharing close-out sends items and counts blanks as zero`() {
+        val check = checkCloseout(sharedDay, 100, fixedEndOdometerKm = 188, mixedRideHailing = true, options = sharing)
+        assertTrue(check is CloseoutCheck.Valid, check.toString())
+        val request = (check as CloseoutCheck.Valid).request
+        assertEquals("0", request.tollAmount)
+        assertNull(request.rideHailingAmount)
+        assertEquals("NONE", request.maintenanceKind)
+        assertTrue(request.dayOff)
+        assertEquals(CloseoutItem("c-fine", "DRIVER_ONLY", "200", "رادار"), request.items[1])
+        assertEquals(listOf("50", "200", "300"), request.items.map { it.amount })
+        // The plain form never sends them.
+        val plain = checkCloseout(full.copy(items = sharedDay.items, dayOff = true), 184_326) as CloseoutCheck.Valid
+        assertTrue(plain.request.items.isEmpty() && !plain.request.dayOff)
+    }
+
+    @Test
+    fun `a returned close-out fills the form with what was sent`() {
+        val returned = GoDailyJson.decodeFromString(
+            ReturnedCloseout.serializer(),
+            """{"shift_id":"s1","day":"2026-12-05","vehicle_id":"v1","vehicle":"GD-1","plate_number":"أ ب ج 1",
+            "end_odometer_km":188,"asks_ride_hailing":false,"reason":"راجع التحصيل","sent":{
+            "collection_amount":"900.00","ride_hailing_amount":null,"gas_quantity":"12.500","gas_amount":"150.50",
+            "gasoline_quantity":null,"gasoline_amount":"0.00","toll_amount":"0.00","maintenance_kind":"NONE",
+            "maintenance_amount":"0.00","maintenance_note":null,"day_off":true,"items":[{"category":
+            {"id":"c1","code":"TIRE_REPAIR","name":"تصليح كوتش","default_scope":"SHARED_OPERATING"},
+            "scope":"OWNER_MAINTENANCE","amount":"40.00","notes":"إطار"}]}}""",
+        )
+        val draft = requireNotNull(returned.sent).toDraft()
+        assertEquals("900", draft.collection)
+        assertEquals("12.5", draft.gasQuantity)
+        assertEquals("150.5", draft.gasAmount)
+        assertEquals("", draft.gasolineAmount)
+        assertEquals("0", draft.toll)
+        assertEquals(ExpenseScope.OWNER_MAINTENANCE, draft.items.single().scope)
+        // Sent again untouched, it is the same close-out.
+        val check = checkCloseout(draft, null, returned.endOdometerKm, options = sharing) as CloseoutCheck.Valid
+        assertEquals("900", check.request.collectionAmount)
+        assertEquals(CloseoutItem("c1", "OWNER_MAINTENANCE", "40", "إطار"), check.request.items.single())
+        assertTrue(check.request.dayOff)
+        // An API that does not send the values yet leaves the form empty.
+        assertEquals(CloseoutDraft(), SentValues().toDraft())
+    }
+
+    @Test
+    fun `unfinished items are reported by position`() {
+        val draft = sharedDay.copy(items = listOf(sharedDay.items[0], ItemDraft(amount = "0"), ItemDraft()))
+        val check = checkCloseout(draft, 100, 188, options = sharing) as CloseoutCheck.Invalid
+        assertEquals(
+            setOf("items.1.category_id", "items.1.amount", "items.2.category_id", "items.2.amount"),
+            check.errors.keys,
+        )
     }
 
     @Test

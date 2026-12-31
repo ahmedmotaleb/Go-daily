@@ -211,6 +211,7 @@ def _new(
     tx.fuel_type = fuel_type
     _validate(tx)
     db.add(tx)
+    fc.ensure_open(tx, creating=True)
     db.flush()
     return tx
 
@@ -445,10 +446,10 @@ def void(db: Session, *, actor: User, tx_id: uuid.UUID, reason: str) -> FuelTran
     return tx
 
 
-def correct(
-    db: Session, *, actor: User, tx_id: uuid.UUID, data: FuelCorrection, can_approve: bool
+def _correct(
+    db: Session, *, actor: User, original: FuelTransaction, data: FuelCorrection
 ) -> FuelTransaction:
-    original = get(db, tx_id, lock=True)
+    """Void an approved record and put a submitted one in its place (caller commits)."""
     fc.ensure_correctable(original)
     _void(db, original, actor, f"تصحيح: {data.reason}")
     replacement = _new(db, actor=actor, data=data, source=RecordSource.ADMIN, corrects=original)
@@ -466,6 +467,14 @@ def correct(
         changes=audit.diff(audit.snapshot(original, AUDITED), audit.snapshot(replacement, AUDITED)),
         details={"corrects_id": original.id},
     )
+    return replacement
+
+
+def correct(
+    db: Session, *, actor: User, tx_id: uuid.UUID, data: FuelCorrection, can_approve: bool
+) -> FuelTransaction:
+    original = get(db, tx_id, lock=True)
+    replacement = _correct(db, actor=actor, original=original, data=data)
     if data.approve_now and can_approve:
         _approve(db, replacement, actor, note="اعتماد التصحيح")
     db.commit()

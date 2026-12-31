@@ -10,21 +10,22 @@ from __future__ import annotations
 
 import csv
 import io
-import uuid
+import re
 from collections import defaultdict
-from collections.abc import Callable
-from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any
 
+from openpyxl import Workbook
+from openpyxl.styles import Font
+from openpyxl.utils import get_column_letter
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_settings
 from app.core.errors import NotFoundError, PermissionDenied, ValidationFailed, field_error
 from app.core.permissions import Permission, has_permission
-from app.core.time import local_day_bounds_utc, to_local_date
+from app.core.time import to_local_date
 from app.models.driver import Driver
 from app.models.exceptions import OperationalException
 from app.models.finance import (
@@ -47,6 +48,7 @@ from app.services import (
     fuel_baselines,
     fuel_efficiency,
     policies,
+    profit_reports,
     profitability,
     revenue_reconciliation,
     ride_hailing,
@@ -58,85 +60,10 @@ from app.services import finance_common as fc
 from app.services import revenue as revenue_service
 from app.services.exception_rules import RULE_INFO
 from app.services.odometer_reconciliation import reconcile_stats
-
-ColumnType = Literal["text", "number", "money", "date", "datetime", "minutes", "km"]
+from app.services.report_base import Column, ColumnType, Filters, ReportDef, ReportResult, Table
 
 MAX_DAYS = 366
 MAX_ROWS = 20_000
-
-
-@dataclass(frozen=True)
-class Column:
-    key: str
-    label: str
-    type: ColumnType = "text"
-    total: bool = False
-
-
-@dataclass
-class Table:
-    columns: list[Column]
-    rows: list[dict[str, Any]]
-
-    def totals(self) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        for c in self.columns:
-            if not c.total:
-                continue
-            values: list[Any] = [r[c.key] for r in self.rows if r.get(c.key) is not None]
-            if c.type == "money":
-                out[c.key] = fc.money(sum((Decimal(v) for v in values), Decimal("0")))
-            elif c.type == "km":
-                out[c.key] = round(sum(float(v) for v in values), 2)
-            else:
-                out[c.key] = sum(values)
-        return out
-
-
-@dataclass
-class ReportResult:
-    table: Table
-    summaries: list[tuple[str, Table]] = field(default_factory=list)
-    notes: list[str] = field(default_factory=list)
-
-
-@dataclass
-class Filters:
-    date_from: date
-    date_to: date
-    vehicle_id: uuid.UUID | None = None
-    driver_id: uuid.UUID | None = None
-    operation_type_id: uuid.UUID | None = None
-    route_id: uuid.UUID | None = None
-    fuel_type_id: uuid.UUID | None = None
-    category_id: uuid.UUID | None = None
-    # Grouping for period-based reports (fuel efficiency).
-    period: fuel_efficiency.Period = "week"
-    # Who runs the report: rows outside their data permissions are left out.
-    viewer: User | None = None
-
-    @property
-    def start(self) -> datetime:
-        return local_day_bounds_utc(self.date_from)[0]
-
-    @property
-    def end(self) -> datetime:
-        return local_day_bounds_utc(self.date_to)[1]
-
-
-FilterName = Literal[
-    "vehicle", "driver", "operation_type", "route", "fuel_type", "category", "period"
-]
-
-
-@dataclass(frozen=True)
-class ReportDef:
-    code: str
-    title: str
-    description: str
-    permissions: tuple[Permission, ...]
-    filters: tuple[FilterName, ...]
-    build: Callable[[Session, Filters], ReportResult]
 
 
 APPROVED_ONLY = "يشمل السجلات المعتمدة فقط؛ السجلات بانتظار المراجعة لا تدخل في الإجماليات."
@@ -1432,6 +1359,7 @@ REPORTS: list[ReportDef] = [
         ("vehicle",),
         maintenance_report,
     ),
+    *profit_reports.REPORTS,
 ]
 BY_CODE = {r.code: r for r in REPORTS}
 
@@ -1497,3 +1425,70 @@ def to_csv(report: ReportDef, result: ReportResult) -> str:
             ["الإجمالي" if i == 0 else _cell(totals.get(c.key), c.type) for i, c in enumerate(cols)]
         )
     return buf.getvalue()
+
+
+# --- Excel --------------------------------------------------------------------
+
+
+def _xlsx_value(value: Any, kind: ColumnType) -> Any:
+    """Numbers stay numbers, so the sheet can sum them; text is never a formula."""
+    if value is None:
+        return None
+    if kind == "money":
+        return fc.money(Decimal(value))
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, int | float | Decimal):
+        return value
+    return _cell(value, kind)
+
+
+def to_xlsx(report: ReportDef, result: ReportResult) -> bytes:
+    """One right-to-left sheet for the rows and one per summary."""
+    book = Workbook()
+    first = book.active
+    assert first is not None  # noqa: S101 - a new workbook has a sheet
+    tables = [(report.title, result.table), *result.summaries]
+    for n, (title, table) in enumerate(tables):
+        sheet = first if n == 0 else book.create_sheet()
+        # Excel refuses these characters and names over 31 characters.
+        sheet.title = f"{n + 1} {re.sub(r'[][:*?/' + chr(92) * 2 + ']', ' ', title)}"[:31]
+        sheet.sheet_view.rightToLeft = True
+        sheet.freeze_panes = "A2"
+        sheet.append([c.label for c in table.columns])
+        for row in table.rows:
+            sheet.append([_xlsx_value(row.get(c.key), c.type) for c in table.columns])
+        totals = table.totals()
+        if totals and table.rows:
+            sheet.append(
+                [
+                    "الإجمالي" if i == 0 else _xlsx_value(totals.get(c.key), c.type)
+                    for i, c in enumerate(table.columns)
+                ]
+            )
+        for i, c in enumerate(table.columns, start=1):
+            letter = get_column_letter(i)
+            sheet.column_dimensions[letter].width = 18
+            sheet[f"{letter}1"].font = Font(bold=True)
+            if c.type == "money":
+                for cell in sheet[letter][1:]:
+                    cell.number_format = "#,##0.00"
+    buf = io.BytesIO()
+    book.save(buf)
+    return buf.getvalue()
+
+
+__all__ = [
+    "BY_CODE",
+    "REPORTS",
+    "Column",
+    "Filters",
+    "ReportDef",
+    "ReportResult",
+    "Table",
+    "available",
+    "can_view",
+    "run",
+    "to_csv",
+    "to_xlsx",
+]

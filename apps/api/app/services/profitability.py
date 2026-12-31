@@ -33,10 +33,12 @@ from app.models.finance import (
     Expense,
     ExpenseCategory,
     ExpenseGroup,
+    ExpenseScope,
     FuelCategory,
     FuelTransaction,
     FuelType,
     LedgerEntryType,
+    LedgerSource,
     RecordStatus,
     RevenueEntry,
     RideHailingStatement,
@@ -44,6 +46,7 @@ from app.models.finance import (
 from app.models.fleet import Vehicle
 from app.models.maintenance import MaintenanceRecord
 from app.models.operations import OperationType, RouteDefinition
+from app.models.profit import WeeklyDriverClose
 from app.models.route_events import EventStatus, RouteEvent, RouteEventType
 from app.models.shift import OperationSession, SessionStatus, Shift, ShiftStatus
 from app.services import finance_common as fc
@@ -249,6 +252,8 @@ def _add_costs(db: Session, r: _Range, acc: _Acc, vehicle_id: uuid.UUID | None) 
         .where(
             Expense.id.not_in(covered),
             Expense.status == RecordStatus.APPROVED,
+            # Fines and accidents borne by the driver are not the company's cost.
+            Expense.scope != ExpenseScope.DRIVER_ONLY,
             _for_vehicle(Expense.vehicle_id, vehicle_id),
             Expense.occurred_at >= r.start_utc,
             Expense.occurred_at < r.end_utc,
@@ -331,7 +336,11 @@ def _add_driver_cost(db: Session, r: _Range, acc: _Acc) -> Decimal:
     ledger = db.scalars(
         select(DriverLedgerEntry).where(
             DriverLedgerEntry.voided_at.is_(None),
-            DriverLedgerEntry.entry_type.in_((LedgerEntryType.EARNING, LedgerEntryType.BONUS)),
+            or_(
+                DriverLedgerEntry.entry_type.in_((LedgerEntryType.EARNING, LedgerEntryType.BONUS)),
+                # A driver's share of an operating loss lowers his cost.
+                DriverLedgerEntry.source_type == LedgerSource.WEEKLY_CLOSE,
+            ),
             or_(
                 (DriverLedgerEntry.period_start.is_not(None))
                 & (DriverLedgerEntry.period_end >= r.date_from)
@@ -365,10 +374,22 @@ def _add_driver_cost(db: Session, r: _Range, acc: _Acc) -> Decimal:
     settled = db.execute(
         select(
             DriverSettlement.driver_id, DriverSettlement.period_start, DriverSettlement.period_end
-        ).where(
+        )
+        .where(
             DriverSettlement.status.in_(POSTED_SETTLEMENTS),
             DriverSettlement.period_end >= r.date_from,
             DriverSettlement.period_start <= r.date_to,
+        )
+        .union_all(
+            select(
+                WeeklyDriverClose.driver_id,
+                WeeklyDriverClose.period_start,
+                WeeklyDriverClose.period_end,
+            ).where(
+                WeeklyDriverClose.voided_at.is_(None),
+                WeeklyDriverClose.period_end >= r.date_from,
+                WeeklyDriverClose.period_start <= r.date_to,
+            )
         )
     ).all()
     for driver_id, per_day in minutes.items():

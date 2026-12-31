@@ -25,6 +25,7 @@ from app.api.routes import (
     passenger_counts,
     pilot,
     policies,
+    profit_sharing,
     profitability,
     reports,
     revenue,
@@ -65,6 +66,7 @@ api_router.include_router(ride_hailing.router)
 api_router.include_router(driver_finance.router)
 api_router.include_router(cash.router)
 api_router.include_router(profitability.router)
+api_router.include_router(profit_sharing.router)
 api_router.include_router(attachments.router)
 api_router.include_router(maintenance.router)
 api_router.include_router(exceptions.router)

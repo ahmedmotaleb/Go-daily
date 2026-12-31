@@ -8,12 +8,14 @@ import androidx.lifecycle.viewModelScope
 import com.godaily.driver.container
 import com.godaily.driver.core.api.ApiError
 import com.godaily.driver.core.api.CashAccount
+import com.godaily.driver.core.api.CloseoutOptions
 import com.godaily.driver.core.api.DayOffRequest
 import com.godaily.driver.core.api.DriverCatalog
 import com.godaily.driver.core.api.DriverMe
 import com.godaily.driver.core.api.DriverVehicle
 import com.godaily.driver.core.api.FuelEntryRequest
 import com.godaily.driver.core.api.LoginRequest
+import com.godaily.driver.core.api.ReturnedCloseout
 import com.godaily.driver.core.api.Shift
 import com.godaily.driver.core.api.StartSessionRequest
 import com.godaily.driver.core.api.StartShiftRequest
@@ -23,6 +25,7 @@ import com.godaily.driver.core.account.PasswordCheck
 import com.godaily.driver.core.account.checkPasswordChange
 import com.godaily.driver.core.cash.checkCloseout
 import com.godaily.driver.core.cash.mixesRideHailing
+import com.godaily.driver.core.cash.toDraft
 import com.godaily.driver.core.sync.EntryState
 import com.godaily.driver.core.sync.PendingShiftEnd
 import com.godaily.driver.core.sync.QueuedEntry
@@ -80,6 +83,11 @@ data class UiState(
     val closeoutShift: Shift? = null,
     val closeoutDraft: CloseoutDraft = CloseoutDraft(),
     val closeoutErrors: Map<String, String> = emptyMap(),
+    /** Extra expenses and rules for [closeoutOptionsVehicleId]; the plain form until loaded. */
+    val closeoutOptions: CloseoutOptions = CloseoutOptions(),
+    val closeoutOptionsVehicleId: String? = null,
+    /** The close-out on screen was sent back by the office. */
+    val closeoutReturned: ReturnedCloseout? = null,
     /** Fuel entries and close-outs kept on the phone (U45), newest first. */
     val entries: List<QueuedEntry> = emptyList(),
     val busy: Boolean = false,
@@ -252,6 +260,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                     reconcile(driver.activeShift)
+                    // Kept for the end of the shift, when there may be no connection.
+                    driver.activeShift?.let { loadCloseoutOptions(it.vehicle.id, null) }
                 }
             } catch (_: ApiError.Unauthorized) {
                 onSessionExpired()
@@ -301,17 +311,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun showAccount(show: Boolean) = _state.update { it.copy(showAccount = show) }
 
     /** «إنهاء وتقفيل الوردية» for the running shift, or a close-out still missing for an ended one. */
-    fun openCloseout(shift: Shift) {
+    fun openCloseout(shift: Shift, returned: ReturnedCloseout? = null) {
+        val day = returned?.day?.toString()
+        viewModelScope.launch { loadCloseoutOptions(shift.vehicle.id, day) }
         // Same shift, same key: a retry after a lost response replays instead of failing.
-        if (closeoutKeyShiftId != shift.id) {
+        val otherShift = closeoutKeyShiftId != shift.id
+        if (otherShift) {
             closeoutKey = UUID.randomUUID().toString()
             closeoutKeyShiftId = shift.id
         }
         _state.update {
+            val sameVehicle = it.closeoutOptionsVehicleId == shift.vehicle.id
             it.copy(
                 closeoutShift = shift,
+                closeoutReturned = returned,
+                // What was typed for one shift never carries over to another.
+                // A returned one opens with what was sent, unless it is already being corrected.
+                closeoutDraft = when {
+                    !otherShift && it.closeoutDraft != CloseoutDraft() -> it.closeoutDraft
+                    else -> returned?.sent?.toDraft() ?: CloseoutDraft()
+                },
                 closeoutErrors = emptyMap(),
+                closeoutOptions = if (sameVehicle) it.closeoutOptions else CloseoutOptions(),
+                closeoutOptionsVehicleId = shift.vehicle.id,
             )
+        }
+    }
+
+    /** Secondary: without them the close-out is the plain form, and the office can add the rest. */
+    private suspend fun loadCloseoutOptions(vehicleId: String, day: String?) {
+        val options = try {
+            c.api.closeoutOptions(vehicleId, day)
+        } catch (_: ApiError) {
+            return
+        }
+        _state.update {
+            // Another vehicle's form was opened meanwhile.
+            if (it.closeoutShift != null && it.closeoutShift.vehicle.id != vehicleId) {
+                it
+            } else {
+                it.copy(closeoutOptions = options, closeoutOptionsVehicleId = vehicleId)
+            }
         }
     }
 
@@ -361,7 +401,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             st.closeoutDraft,
             shift.startOdometerKm,
             fixedEnd,
-            mixedRideHailing = mixesRideHailing(shift),
+            mixedRideHailing = mixesRideHailing(shift) || st.closeoutReturned?.asksRideHailing == true,
+            options = st.closeoutOptions,
         )) {
             is CloseoutCheck.Invalid -> {
                 _state.update { it.copy(closeoutErrors = check.errors) }
@@ -373,7 +414,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val request = checked.copy(clientEntryId = key, recordedAt = Instant.now().toString())
         val app = getApplication<Application>()
         busy {
+            val itemPhotos = mutableMapOf<Int, String>()
             val receiptPath = try {
+                if (st.closeoutOptions.profitSharing) {
+                    st.closeoutDraft.items.forEachIndexed { i, item ->
+                        item.photo?.let { itemPhotos[i] = ReceiptPhotos.keep(app, Uri.parse(it), "$key-$i") }
+                    }
+                }
                 receipt?.let { ReceiptPhotos.keep(app, it, key) }
             } catch (e: IOException) {
                 _state.update { it.copy(closeoutErrors = mapOf("form" to (e.message ?: "تعذر قراءة صورة الإيصال"))) }
@@ -386,6 +433,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     "تقفيل الوردية — ${shift.vehicle.plateNumber}",
                     receiptPath,
                     Instant.now(),
+                    itemPhotos,
                 ),
             )
             // Also sends the shift's queued points first, so the path is complete.
@@ -432,6 +480,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         it.copy(
             closeoutShift = null,
             closeoutDraft = CloseoutDraft(),
+            closeoutReturned = null,
             closeoutErrors = emptyMap(),
             active = if (shift.isActive) null else it.active,
             message = message,
@@ -449,8 +498,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeDialog() {
-        if (_state.value.dialog == Dialog.RecordFuel) ReceiptPhotos.clearCache(getApplication<Application>())
+        if (_state.value.dialog == Dialog.RecordFuel) clearFuelPhotos()
         _state.update { it.copy(dialog = null, dialogError = null) }
+    }
+
+    /** Photos already attached to a close-out being typed live in the same cache; keep those. */
+    private fun clearFuelPhotos() {
+        if (_state.value.closeoutDraft.items.none { it.photo != null }) {
+            ReceiptPhotos.clearCache(getApplication<Application>())
+        }
     }
 
     fun showDialogError(message: String) = _state.update { it.copy(dialogError = message) }
@@ -577,7 +633,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 startShiftKey = null
                 startPhoto = null
                 startPhotoUpload = null
-                ReceiptPhotos.clearCache(app)
+                clearFuelPhotos()
                 c.shiftState.setActive(shift)
                 TrackingController.start(app)
                 _state.update {

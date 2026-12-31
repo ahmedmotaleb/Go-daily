@@ -31,6 +31,8 @@ def report_filters(
     route_id: uuid.UUID | None = None,
     fuel_type_id: uuid.UUID | None = None,
     category_id: uuid.UUID | None = None,
+    pool_id: uuid.UUID | None = None,
+    shareholder_id: uuid.UUID | None = None,
     period: Literal["shift", "day", "week", "month"] | None = None,
 ) -> report_service.Filters:
     today = local_today()
@@ -43,6 +45,8 @@ def report_filters(
         route_id=route_id,
         fuel_type_id=fuel_type_id,
         category_id=category_id,
+        pool_id=pool_id,
+        shareholder_id=shareholder_id,
         period=period or "week",
     )
 
@@ -94,6 +98,21 @@ def report_csv(
     return Response(
         content=report_service.to_csv(definition, result).encode("utf-8"),
         media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/{code}/xlsx")
+def report_xlsx(code: str, user: Reader, db: DbSession, filters: Filters) -> Response:
+    definition, result = report_service.run(db, user, code, filters)
+    filename = f"{definition.code}_{filters.date_from}_{filters.date_to}.xlsx"
+    return Response(
+        content=report_service.to_xlsx(definition, result),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
             "Cache-Control": "no-store",

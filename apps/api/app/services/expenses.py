@@ -16,12 +16,14 @@ from app.models.finance import (
     Expense,
     ExpenseCategory,
     ExpenseGroup,
+    ExpenseScope,
     LedgerEntryType,
     LedgerSource,
     PaidBy,
     RecordSource,
     RecordStatus,
 )
+from app.models.shift import Shift
 from app.models.user import User
 from app.schemas.common import PageParams
 from app.schemas.finance import (
@@ -31,12 +33,13 @@ from app.schemas.finance import (
     ExpenseCreate,
     ExpenseUpdate,
 )
-from app.services import audit, driver_ledger
+from app.services import audit, driver_ledger, profit_data
 from app.services import finance_common as fc
 from app.services.common import apply_changes, paginate
 
 ENTITY = "expense"
 AUDITED = (
+    "scope",
     "vehicle_id",
     "driver_id",
     "shift_id",
@@ -88,7 +91,7 @@ def update_category(
     changes = apply_changes(
         category,
         data.model_dump(exclude_unset=True),
-        ("name_ar", "pnl_group", "is_active", "sort_order"),
+        ("name_ar", "pnl_group", "default_scope", "is_active", "sort_order"),
     )
     if changes:
         audit.record(
@@ -110,17 +113,49 @@ def get(db: Session, expense_id: uuid.UUID, *, lock: bool = False) -> Expense:
     return fc.fetch(db, Expense, expense_id, "المصروف غير موجود", lock=lock)
 
 
-def _active_category(db: Session, category_id: uuid.UUID) -> ExpenseCategory:
+def active_category(db: Session, category_id: uuid.UUID) -> ExpenseCategory:
     category = db.get(ExpenseCategory, category_id)
     if category is None or not category.is_active:
         raise field_error("category_id", "التصنيف غير موجود أو غير مفعل")
     return category
 
 
+def resolve_scope(
+    db: Session,
+    *,
+    category: ExpenseCategory,
+    requested: ExpenseScope | None,
+    vehicle_id: uuid.UUID,
+    day: date,
+) -> ExpenseScope:
+    """The scope asked for, or the category's default.
+
+    Driver-only charges exist only on profit-share vehicles: elsewhere nothing
+    would ever charge them, so a fine keeps its old meaning (a shared cost).
+    """
+    scope = requested or category.default_scope
+    if scope is ExpenseScope.DRIVER_ONLY and not profit_data.terms_in_force(db, vehicle_id, day):
+        if requested is not None:
+            raise field_error(
+                "scope",
+                "لا توجد شروط توزيع أرباح لهذه المركبة في هذا التاريخ؛ لا يمكن تحميل السائق",
+                code="no_profit_terms",
+            )
+        return ExpenseScope.SHARED_OPERATING
+    return scope
+
+
+def _day(expense: Expense, shift: Shift | None) -> date:
+    started = shift.started_at if shift else None
+    return to_local_date(started or expense.occurred_at)
+
+
 def _validate(expense: Expense) -> None:
     fc.check_time(expense.occurred_at)
     if expense.paid_by is PaidBy.DRIVER and expense.driver_id is None:
         raise field_error("driver_id", "حدد السائق الذي دفع المبلغ")
+    if expense.scope is ExpenseScope.DRIVER_ONLY and expense.driver_id is None:
+        raise field_error("driver_id", "حدد السائق الذي يتحمل المبلغ")
 
 
 def _new(
@@ -133,7 +168,7 @@ def _new(
         shift_id=data.shift_id,
         session_id=data.session_id,
     )
-    category = _active_category(db, data.category_id)
+    category = active_category(db, data.category_id)
     expense = Expense(
         vehicle_id=vehicle.id,
         driver_id=driver.id if driver else None,
@@ -153,8 +188,16 @@ def _new(
     )
     expense.vehicle = vehicle
     expense.category = category
+    expense.scope = resolve_scope(
+        db,
+        category=category,
+        requested=data.scope or (corrects.scope if corrects else None),
+        vehicle_id=vehicle.id,
+        day=_day(expense, shift),
+    )
     _validate(expense)
     db.add(expense)
+    fc.ensure_open(expense, creating=True)
     db.flush()
     return expense
 
@@ -162,6 +205,8 @@ def _new(
 def _post_reimbursement(db: Session, expense: Expense, actor: User) -> None:
     if expense.paid_by is not PaidBy.DRIVER or expense.driver_id is None:
         return
+    if expense.scope is ExpenseScope.DRIVER_ONLY:
+        return  # his own cost: paid by him, never given back
     driver_ledger.post(
         db,
         driver_id=expense.driver_id,
@@ -221,8 +266,20 @@ def update(db: Session, *, actor: User, expense_id: uuid.UUID, data: ExpenseUpda
         fields["shift_id"] = shift.id if shift else None
         fields["session_id"] = session.id if session else None
     if "category_id" in fields:
-        expense.category = _active_category(db, fields["category_id"])
+        expense.category = active_category(db, fields["category_id"])
+    scope = fields.pop("scope", None)
     changes = apply_changes(expense, fields, AUDITED)
+    if scope is not None or {"category_id", "occurred_at", "shift_id"} & fields.keys():
+        before = expense.scope
+        expense.scope = resolve_scope(
+            db,
+            category=expense.category,
+            requested=scope or (None if "category_id" in fields else before),
+            vehicle_id=expense.vehicle_id,
+            day=_day(expense, db.get(Shift, expense.shift_id) if expense.shift_id else None),
+        )
+        if expense.scope is not before:
+            changes["scope"] = {"old": before.value, "new": expense.scope.value}
     _validate(expense)
     fc.resubmit_if_rejected(expense)
     if changes:
@@ -283,10 +340,8 @@ def void(db: Session, *, actor: User, expense_id: uuid.UUID, reason: str) -> Exp
     return expense
 
 
-def correct(
-    db: Session, *, actor: User, expense_id: uuid.UUID, data: ExpenseCorrection, can_approve: bool
-) -> Expense:
-    original = get(db, expense_id, lock=True)
+def _correct(db: Session, *, actor: User, original: Expense, data: ExpenseCorrection) -> Expense:
+    """Void an approved expense and put a submitted one in its place (caller commits)."""
     fc.ensure_correctable(original)
     _void(db, original, actor, f"تصحيح: {data.reason}")
     replacement = _new(db, actor=actor, data=data, corrects=original)
@@ -300,6 +355,14 @@ def correct(
         changes=audit.diff(audit.snapshot(original, AUDITED), audit.snapshot(replacement, AUDITED)),
         details={"corrects_id": original.id},
     )
+    return replacement
+
+
+def correct(
+    db: Session, *, actor: User, expense_id: uuid.UUID, data: ExpenseCorrection, can_approve: bool
+) -> Expense:
+    original = get(db, expense_id, lock=True)
+    replacement = _correct(db, actor=actor, original=original, data=data)
     if data.approve_now and can_approve:
         _approve(db, replacement, actor, note="اعتماد التصحيح")
     db.commit()

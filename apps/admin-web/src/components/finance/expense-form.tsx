@@ -5,6 +5,7 @@ import { CheckboxField, SelectField, TextareaField, TextField } from "@/componen
 import { options, PAID_BY_LABELS, PAYMENT_METHOD_LABELS } from "@/lib/finance-labels";
 import type { Expense } from "@/lib/finance-types";
 import type { FormState } from "@/lib/forms";
+import { SCOPE_LABELS } from "@/lib/profit";
 import { isoToCairoLocal } from "@/lib/time";
 import type { FormMode } from "./fuel-form";
 
@@ -57,6 +58,14 @@ export function ExpenseForm({
           placeholder="اختر التصنيف"
           defaultValue={record?.category.id}
           required
+        />
+        <SelectField
+          name="scope"
+          label="على من"
+          hint="يهم مركبات توزيع الأرباح: ما على السائق يحتاج تحديد السائق"
+          options={options(SCOPE_LABELS)}
+          placeholder="حسب التصنيف"
+          defaultValue={record?.scope}
         />
         <TextField
           name="amount"

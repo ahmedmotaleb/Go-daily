@@ -1,4 +1,5 @@
 import type { Ref, Reviewable } from "./finance-types";
+import type { ExpenseScope } from "./profit-types";
 
 export type MaintenanceType = {
   id: string;
@@ -34,6 +35,7 @@ export type MaintenanceRecord = Reviewable & {
   vehicle: Ref;
   type: MaintenanceType;
   performed_on: string;
+  scope: ExpenseScope;
   odometer_km: number | null;
   vendor: string | null;
   parts_cost: string;

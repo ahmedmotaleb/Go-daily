@@ -3,8 +3,10 @@
 import type { FormMode } from "@/components/finance/fuel-form";
 import { ActionForm } from "@/components/forms/action-form";
 import { CheckboxField, SelectField, TextareaField, TextField } from "@/components/forms/fields";
+import { options } from "@/lib/finance-labels";
 import type { FormState } from "@/lib/forms";
 import type { MaintenanceRecord } from "@/lib/maintenance-types";
+import { SCOPE_LABELS } from "@/lib/profit";
 import { isoToCairoLocal } from "@/lib/time";
 
 type Option = { value: string; label: string };
@@ -65,6 +67,14 @@ export function MaintenanceForm({
           placeholder="اختر النوع"
           defaultValue={record?.type.id}
           required
+        />
+        <SelectField
+          name="scope"
+          label="على من"
+          hint="يهم مركبات توزيع الأرباح: المشترك يُخصم قبل نصيب السائق"
+          options={options(SCOPE_LABELS, ["DRIVER_ONLY"])}
+          placeholder="حسب نوع الصيانة"
+          defaultValue={record?.scope}
         />
         <TextField
           name="performed_on"
