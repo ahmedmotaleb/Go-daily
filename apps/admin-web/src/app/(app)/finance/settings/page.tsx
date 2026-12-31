@@ -20,6 +20,7 @@ import {
   UNIT_LABELS,
 } from "@/lib/finance-labels";
 import type { ExpenseCategory, FuelType, Platform } from "@/lib/finance-types";
+import { SCOPE_LABELS } from "@/lib/profit";
 import { formatNumber } from "@/lib/format";
 import type { MaintenanceType } from "@/lib/maintenance-types";
 import type { OperationKind, OperationType, VehicleType } from "@/lib/types";
@@ -319,7 +320,7 @@ export default async function MasterDataPage({ searchParams }: PageProps<"/finan
           rows={categories.map((c) => ({
             id: c.id,
             title: c.name_ar,
-            meta: `${c.code} · ${EXPENSE_GROUP_LABELS[c.pnl_group]}`,
+            meta: `${c.code} · ${EXPENSE_GROUP_LABELS[c.pnl_group]} · ${SCOPE_LABELS[c.default_scope]}`,
             active: c.is_active,
             sort: c.sort_order,
           }))}
@@ -332,6 +333,12 @@ export default async function MasterDataPage({ searchParams }: PageProps<"/finan
                 label="مجموعة الربحية"
                 options={options(EXPENSE_GROUP_LABELS)}
                 required
+              />
+              <SelectField
+                name="default_scope"
+                label="على من (توزيع الأرباح)"
+                options={options(SCOPE_LABELS)}
+                defaultValue="SHARED_OPERATING"
               />
             </div>
           }

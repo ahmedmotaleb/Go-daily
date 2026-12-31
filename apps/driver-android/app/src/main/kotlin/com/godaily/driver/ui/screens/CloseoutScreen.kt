@@ -24,6 +24,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -31,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,7 +50,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.godaily.driver.R
+import com.godaily.driver.core.api.CloseoutCategory
 import com.godaily.driver.core.cash.CloseoutDraft
+import com.godaily.driver.core.cash.CloseoutTotals
+import com.godaily.driver.core.cash.ExpenseScope
+import com.godaily.driver.core.cash.ItemDraft
 import com.godaily.driver.core.cash.MaintenanceKind
 import com.godaily.driver.core.cash.closeoutTotals
 import com.godaily.driver.core.cash.mixesRideHailing
@@ -68,7 +75,9 @@ fun CloseoutScreen(state: UiState, vm: MainViewModel) {
     val draft = state.closeoutDraft
     val errors = state.closeoutErrors
     val ended = !shift.isActive
-    val totals = closeoutTotals(draft)
+    val options = state.closeoutOptions
+    val sharing = options.profitSharing
+    val totals = closeoutTotals(draft, options)
     var receipt by rememberSaveable { mutableStateOf<Uri?>(null) }
     fun edit(change: CloseoutDraft) = vm.editCloseout(change)
 
@@ -110,6 +119,21 @@ fun CloseoutScreen(state: UiState, vm: MainViewModel) {
                 .imePadding()
                 .padding(16.dp),
         ) {
+            state.closeoutReturned?.let { FormError("أعادته الإدارة: ${it.reason}") }
+            if (sharing) {
+                Section("حالة اليوم") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(false to "يوم عمل", true to "إجازة").forEach { (off, label) ->
+                            Segment(
+                                label = label,
+                                selected = draft.dayOff == off,
+                                onClick = { edit(draft.copy(dayOff = off)) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
             Section("العداد والتحصيل") {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Field(
@@ -129,7 +153,8 @@ fun CloseoutScreen(state: UiState, vm: MainViewModel) {
                         modifier = Modifier.weight(1f),
                     )
                 }
-                if (mixesRideHailing(shift)) {
+                val mixed = mixesRideHailing(shift) || state.closeoutReturned?.asksRideHailing == true
+                if (mixed && !options.driverEntered) {
                     // Ride-hailing revenue comes from the platform statement; the
                     // office books only the rest of the cash as route revenue.
                     Field(
@@ -175,7 +200,7 @@ fun CloseoutScreen(state: UiState, vm: MainViewModel) {
                 )
             }
 
-            Section("الكارتة", badge = "(مطلوبة كل وردية)") {
+            Section("الكارتة", badge = if (sharing) null else "(مطلوبة كل وردية)") {
                 Field(
                     label = "مبلغ الكارتة (ج.م) — 0 لو مفيش",
                     value = draft.toll,
@@ -184,42 +209,46 @@ fun CloseoutScreen(state: UiState, vm: MainViewModel) {
                 )
             }
 
-            Section("الصيانة والزيت") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        MaintenanceKind.NONE to "لا يوجد",
-                        MaintenanceKind.OIL_CHANGE to "تغيير زيت",
-                        MaintenanceKind.MAINTENANCE to "صيانة",
-                    ).forEach { (kind, label) ->
-                        Segment(
-                            label = label,
-                            selected = draft.maintenanceKind == kind,
-                            onClick = { edit(draft.copy(maintenanceKind = kind)) },
-                            modifier = Modifier.weight(1f),
+            if (sharing) {
+                Items(draft.items, options.categories, errors) { edit(draft.copy(items = it)) }
+            } else {
+                Section("الصيانة والزيت") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            MaintenanceKind.NONE to "لا يوجد",
+                            MaintenanceKind.OIL_CHANGE to "تغيير زيت",
+                            MaintenanceKind.MAINTENANCE to "صيانة",
+                        ).forEach { (kind, label) ->
+                            Segment(
+                                label = label,
+                                selected = draft.maintenanceKind == kind,
+                                onClick = { edit(draft.copy(maintenanceKind = kind)) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    if (draft.maintenanceKind != MaintenanceKind.NONE) {
+                        Field(
+                            label = "التكلفة (ج.م)",
+                            value = draft.maintenanceAmount,
+                            onChange = { edit(draft.copy(maintenanceAmount = it)) },
+                            error = errors["maintenance_amount"],
+                        )
+                        FieldLabel("ملاحظة — إيه اللي اتعمل؟ (مطلوبة)")
+                        OutlinedTextField(
+                            value = draft.maintenanceNote,
+                            onValueChange = { edit(draft.copy(maintenanceNote = it.take(1000))) },
+                            placeholder = { Text("مثال: تغيير زيت موتور وفلتر زيت") },
+                            minLines = 2,
+                            isError = errors["maintenance_note"] != null,
+                            supportingText = noteError(errors["maintenance_note"]),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
-                if (draft.maintenanceKind != MaintenanceKind.NONE) {
-                    Field(
-                        label = "التكلفة (ج.م)",
-                        value = draft.maintenanceAmount,
-                        onChange = { edit(draft.copy(maintenanceAmount = it)) },
-                        error = errors["maintenance_amount"],
-                    )
-                    FieldLabel("ملاحظة — إيه اللي اتعمل؟ (مطلوبة)")
-                    OutlinedTextField(
-                        value = draft.maintenanceNote,
-                        onValueChange = { edit(draft.copy(maintenanceNote = it.take(1000))) },
-                        placeholder = { Text("مثال: تغيير زيت موتور وفلتر زيت") },
-                        minLines = 2,
-                        isError = errors["maintenance_note"] != null,
-                        supportingText = noteError(errors["maintenance_note"]),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
             }
 
-            Summary(totals.collection.toPlainString(), totals.expenses.toPlainString(), totals.net.toPlainString())
+            Summary(totals, sharing)
 
             FormError(errors["form"])
         }
@@ -354,7 +383,105 @@ private fun Segment(label: String, selected: Boolean, onClick: () -> Unit, modif
 }
 
 @Composable
-private fun Summary(collection: String, expenses: String, net: String) {
+private fun Items(
+    items: List<ItemDraft>,
+    categories: List<CloseoutCategory>,
+    errors: Map<String, String>,
+    onChange: (List<ItemDraft>) -> Unit,
+) {
+    Section("مصروفات أخرى") {
+        items.forEachIndexed { i, item ->
+            fun set(changed: ItemDraft) = onChange(items.toMutableList().also { it[i] = changed })
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Brand.Page)
+                    .padding(12.dp),
+            ) {
+                CategoryChoice(item.category, categories, errors["items.$i.category_id"]) { set(item.withCategory(it)) }
+                Field(
+                    label = "المبلغ (ج.م)",
+                    value = item.amount,
+                    onChange = { set(item.copy(amount = it)) },
+                    error = errors["items.$i.amount"],
+                )
+                Text("على من؟", fontSize = 13.sp, color = Brand.InkSoft)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ExpenseScope.entries.forEach { scope ->
+                        Segment(
+                            label = scope.label,
+                            selected = item.scope == scope,
+                            onClick = { set(item.copy(scope = scope)) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = item.note,
+                    onValueChange = { set(item.copy(note = it.take(1000))) },
+                    label = { Text("ملاحظة (اختياري)") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                PhotoCapture(
+                    photo = item.photo?.let(Uri::parse),
+                    onPhoto = { set(item.copy(photo = it?.toString())) },
+                    takeLabel = "صورة الإيصال",
+                    hint = "",
+                    takenLabel = "تم إرفاق صورة الإيصال",
+                    onCameraMissing = {},
+                    compact = true,
+                    allowGallery = true,
+                )
+                SecondaryButton(
+                    "حذف المصروف",
+                    { onChange(items.filterIndexed { n, _ -> n != i }) },
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 44.dp,
+                )
+            }
+        }
+        if (items.size < MAX_ITEMS) {
+            SecondaryButton("+ إضافة مصروف", { onChange(items + ItemDraft()) }, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun CategoryChoice(
+    chosen: CloseoutCategory?,
+    categories: List<CloseoutCategory>,
+    error: String?,
+    onChoose: (CloseoutCategory) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        SecondaryButton(
+            chosen?.name ?: "اختر نوع المصروف",
+            { open = true },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            categories.forEach { category ->
+                DropdownMenuItem(
+                    text = { Text(category.name) },
+                    onClick = {
+                        open = false
+                        onChoose(category)
+                    },
+                )
+            }
+        }
+    }
+    if (error != null) Text(error, fontSize = 12.sp, color = Brand.Danger)
+}
+
+/** The API accepts at most this many extra expenses. */
+private const val MAX_ITEMS = 20
+
+@Composable
+private fun Summary(totals: CloseoutTotals, sharing: Boolean) {
     Column(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
@@ -363,8 +490,19 @@ private fun Summary(collection: String, expenses: String, net: String) {
             .background(Brand.ForestDark)
             .padding(18.dp),
     ) {
-        SummaryLine("إجمالي التحصيل", "${egp(collection)} ج.م")
-        SummaryLine("المصروفات (غاز، بنزين، كارتة، صيانة)", "− ${egp(expenses)} ج.م")
+        SummaryLine("إجمالي التحصيل", "${egp(totals.collection)} ج.م")
+        if (sharing) {
+            SummaryLine("المصروفات المشتركة", "− ${egp(totals.sharedExpenses)} ج.م")
+            SummaryLine("باقي التشغيل", "${egp(totals.operatingRemainder)} ج.م")
+            if (totals.ownerExpenses.signum() > 0) {
+                SummaryLine("صيانة على المالك", "− ${egp(totals.ownerExpenses)} ج.م")
+            }
+            if (totals.driverExpenses.signum() > 0) {
+                SummaryLine("عليك أنت (لا يُخصم من التحصيل)", "${egp(totals.driverExpenses)} ج.م")
+            }
+        } else {
+            SummaryLine("المصروفات (غاز، بنزين، كارتة، صيانة)", "− ${egp(totals.expenses)} ج.م")
+        }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Brand.OnDarkMuted.copy(alpha = 0.3f)))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -374,7 +512,7 @@ private fun Summary(collection: String, expenses: String, net: String) {
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
-            Text("${egp(net)} ج.م", color = Brand.Lime, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text("${egp(totals.net)} ج.م", color = Brand.Lime, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

@@ -10,9 +10,10 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 
 from app.models.cash import MaintenanceKind
-from app.models.finance import RecordSource, RecordStatus
+from app.models.finance import ExpenseScope, RecordSource, RecordStatus
 from app.schemas.common import StrictInput
 from app.schemas.finance import ClientEntryId, Money, MoneyOrZero, Notes, Odometer, Reason
+from app.schemas.profit import CloseoutCategoryOut
 from app.schemas.shift import PersonRef, VehicleRef
 
 ShortNote = Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]
@@ -50,6 +51,16 @@ class DayOffOut(BaseModel):
 # --- Close-outs -----------------------------------------------------------------
 
 
+class CloseoutItemIn(BaseModel):
+    """One «+ إضافة مصروف» line. Its photo is uploaded afterwards."""
+
+    category_id: uuid.UUID
+    # The category's default if absent; the office can change it in review.
+    scope: ExpenseScope | None = None
+    amount: Money
+    notes: Notes | None = None
+
+
 class CloseoutIn(BaseModel):
     """«تقفيل الوردية». Zero means none; a quantity is required with a fuel amount."""
 
@@ -67,6 +78,9 @@ class CloseoutIn(BaseModel):
     maintenance_kind: MaintenanceKind = MaintenanceKind.NONE
     maintenance_amount: MoneyOrZero = Decimal("0")
     maintenance_note: Notes | None = None
+    items: list[CloseoutItemIn] = Field(default_factory=list, max_length=20)
+    # «إجازة»: the vehicle worked only part of a day off.
+    day_off: bool = False
     notes: Notes | None = None
     # Close-outs queued on the phone (U45): stable id and the phone's clock.
     client_entry_id: ClientEntryId | None = None
@@ -79,13 +93,16 @@ class CloseoutIn(BaseModel):
 
 
 class CloseoutLine(BaseModel):
-    key: Literal["gas", "gasoline", "toll", "maintenance"]
+    key: Literal["gas", "gasoline", "toll", "maintenance", "item"]
     label: str
     quantity: Decimal | None
     unit: str | None
     amount: Decimal | None
     # Review state of the finance record behind the line (null: nothing recorded).
     record_status: RecordStatus | None
+    # Expense lines only: the record (its photo is attached to it) and who bears it.
+    expense_id: uuid.UUID | None = None
+    scope: ExpenseScope | None = None
     # False when the office rejected or voided it: the amount is then due from the driver.
     deducted: bool
 
@@ -190,6 +207,43 @@ class AccountDay(BaseModel):
     collection: CollectionOut | None = None
 
 
+class SentItemOut(BaseModel):
+    category: CloseoutCategoryOut
+    scope: ExpenseScope
+    amount: Decimal | None
+    notes: str | None
+
+
+class SentOut(BaseModel):
+    """What the driver sent, to correct instead of typing the day again."""
+
+    collection_amount: Decimal | None
+    ride_hailing_amount: Decimal | None
+    gas_quantity: Decimal | None
+    gas_amount: Decimal | None
+    gasoline_quantity: Decimal | None
+    gasoline_amount: Decimal | None
+    toll_amount: Decimal | None
+    maintenance_kind: MaintenanceKind
+    maintenance_amount: Decimal | None
+    maintenance_note: str | None
+    items: list[SentItemOut]
+    day_off: bool
+
+
+class ReturnedOut(BaseModel):
+    shift_id: uuid.UUID
+    day: date
+    vehicle_id: uuid.UUID
+    vehicle: str
+    plate_number: str
+    end_odometer_km: int
+    # The first close-out gave a ride-hailing part, so the form asks for it again.
+    asks_ride_hailing: bool
+    reason: str
+    sent: SentOut
+
+
 class CashAccountOut(BaseModel):
     driver: PersonRef
     outstanding: Decimal | None
@@ -202,6 +256,8 @@ class CashAccountOut(BaseModel):
     # Today's state for the driver app home: day-off or the submitted close-out.
     today_day_off: DayOffOut | None
     today_closeout: CloseoutOut | None
+    # Close-outs the office sent back: the driver sends them again.
+    returned: list[ReturnedOut] = Field(default_factory=list)
 
 
 class PhotoOut(BaseModel):

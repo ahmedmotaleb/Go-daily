@@ -38,12 +38,13 @@ from app.core.errors import (
 from app.core.permissions import Permission, has_permission
 from app.core.time import local_day_bounds_utc, local_today, to_local_date, utcnow
 from app.models.attachment import Attachment, AttachmentOwner
-from app.models.cash import CashCollection, MaintenanceKind, ShiftCloseout
+from app.models.cash import CashCollection, MaintenanceKind, ShiftCloseout, ShiftCloseoutItem
 from app.models.driver import Driver
 from app.models.finance import (
     DriverLedgerEntry,
     Expense,
     ExpenseCategory,
+    ExpenseScope,
     FuelTransaction,
     FuelType,
     LedgerEntryType,
@@ -63,13 +64,13 @@ from app.models.user import User
 from app.schemas.cash import CloseoutIn, CloseoutStatus
 from app.schemas.finance import ExpenseCreate, FuelCreate, ReceiptIn, RevenueFields
 from app.schemas.shift import ShiftEnd
-from app.services import audit, driver_ledger, expenses, fuel, revenue
+from app.services import audit, driver_ledger, expenses, fuel, period_locks, revenue
 from app.services import finance_common as fc
 from app.services import shifts as shifts_service
 
 ZERO = Decimal("0")
 ENTITY = "shift_closeout"
-LineKey = Literal["gas", "gasoline", "toll", "maintenance"]
+LineKey = Literal["gas", "gasoline", "toll", "maintenance", "item"]
 UNIT_AR = {"CUBIC_METER": "م³", "LITER": "لتر", "KG": "كجم", "UNIT": "وحدة"}
 REVENUE_KIND: dict[OperationKind, RevenueKind | None] = {
     OperationKind.FIXED_ROUTE: RevenueKind.FIXED_ROUTE_COLLECTION,
@@ -91,6 +92,8 @@ class Line:
     amount: Decimal
     record_status: RecordStatus | None
     deducted: bool
+    expense_id: uuid.UUID | None = None
+    scope: ExpenseScope | None = None
 
 
 @dataclass
@@ -144,6 +147,12 @@ def _live_versions(db: Session, model: Any, wanted: set[uuid.UUID | None]) -> di
     return result
 
 
+def _expense_ids(c: ShiftCloseout) -> set[uuid.UUID]:
+    """Every expense booked from a close-out: toll, maintenance and extra lines."""
+    fixed = (c.toll_expense_id, c.maintenance_expense_id)
+    return {i for i in (*fixed, *(item.expense_id for item in c.items)) if i is not None}
+
+
 def _figures(
     closeouts: list[ShiftCloseout],
     fuels: dict[uuid.UUID, FuelTransaction],
@@ -173,24 +182,34 @@ def _figures(
                 c.maintenance_amount,
                 costs,
             ),
+            *(("item", "مصروف", None, i.expense_id, ZERO, costs) for i in c.items),
         ]
         for key, label, declared_qty, record_id, declared, pool in specs:
             record = pool.get(record_id) if record_id else None
             amount, qty, unit = declared, declared_qty, None
+            scope: ExpenseScope | None = None
+            name = label
             if isinstance(record, FuelTransaction):
                 amount, qty, unit = record.total_amount, record.quantity, UNIT_AR[record.unit.value]
             elif isinstance(record, Expense):
-                amount = record.amount
+                amount, scope = record.amount, record.scope
+                if key == "item":
+                    name = record.category.name_ar
             lines.append(
                 Line(
                     key=key,
-                    label=label,
+                    label=name,
                     quantity=qty,
                     unit=unit,
                     amount=amount,
                     record_status=record.status if record is not None else None,
                     deducted=record is not None
-                    and record.status in (RecordStatus.SUBMITTED, RecordStatus.APPROVED),
+                    and record.status in (RecordStatus.SUBMITTED, RecordStatus.APPROVED)
+                    # A fine or an accident is the driver's own cost: the cash
+                    # he collected is still due in full.
+                    and scope is not ExpenseScope.DRIVER_ONLY,
+                    expense_id=record.id if isinstance(record, Expense) else None,
+                    scope=scope,
                 )
             )
         deductions = sum((ln.amount for ln in lines if ln.deducted), ZERO)
@@ -236,7 +255,7 @@ def driver_views(db: Session, driver_ids: set[uuid.UUID]) -> dict[uuid.UUID, Dri
     costs = _live_versions(
         db,
         Expense,
-        {i for c in closeouts for i in (c.toll_expense_id, c.maintenance_expense_id) if i},
+        {i for c in closeouts for i in _expense_ids(c)},
     )
     figures = _figures(closeouts, fuels, costs, _collections_now(db, closeouts))
     for driver_id, custody in _other_custody(db, driver_ids).items():
@@ -316,9 +335,15 @@ def _other_custody(db: Session, driver_ids: set[uuid.UUID]) -> dict[uuid.UUID, D
     money in the driver's custody too; it is handed over through a collection
     like close-out cash, never through a manual ledger entry.
     """
-    closeout_revenue = select(ShiftCloseout.revenue_entry_id).where(
-        ShiftCloseout.revenue_entry_id.is_not(None)
+    # Corrections of a close-out's revenue carry its receipt with them: they are
+    # still that close-out's cash, already asked for by its own figures.
+    chain = (
+        select(ShiftCloseout.revenue_entry_id.label("id"))
+        .where(ShiftCloseout.revenue_entry_id.is_not(None))
+        .cte("closeout_revenue", recursive=True)
     )
+    chain = chain.union(select(RevenueEntry.id).join(chain, RevenueEntry.corrects_id == chain.c.id))
+    closeout_revenue = select(chain.c.id)
     rows = db.execute(
         select(DriverLedgerEntry.driver_id, func.sum(-DriverLedgerEntry.amount))
         .join(RevenueReceipt, RevenueReceipt.id == DriverLedgerEntry.source_id)
@@ -432,6 +457,8 @@ def check_line_cap(amount: Decimal, field: str, label: str) -> None:
 
 
 def _validate(data: CloseoutIn) -> None:
+    for item in data.items:
+        check_line_cap(item.amount, "items", "المصروف")
     for name, label in CLOSEOUT_LINES:
         check_line_cap(getattr(data, name), name, label)
     for prefix, label in (("gas", "الغاز"), ("gasoline", "البنزين")):
@@ -501,7 +528,30 @@ class _Split:
     op_type: OperationType | None
 
 
-def _split_collection(shift: Shift, data: CloseoutIn) -> _Split:
+def _driver_entered_split(sessions: list[OperationSession], data: CloseoutIn) -> _Split:
+    """The whole collection is income: this vehicle has no platform statements.
+
+    The ride-hailing part stays on the close-out as information only.
+    """
+    rh = data.ride_hailing_amount
+    if rh is not None and rh > data.collection_amount:
+        raise field_error(
+            "ride_hailing_amount",
+            "تحصيل النقل الذكي أكبر من إجمالي التحصيل",
+            code="ride_hailing_above_collection",
+        )
+    now = utcnow()
+    booked = [s for s in sessions if s.operation_type.kind is not OperationKind.RIDE_HAILING]
+    session = max(booked, key=lambda s: (s.ended_at or now) - s.started_at) if booked else None
+    return _Split(
+        booked=fc.money(data.collection_amount),
+        ride_hailing=fc.money(rh) if rh is not None else None,
+        session=session,
+        op_type=session.operation_type if session else None,
+    )
+
+
+def _split_collection(shift: Shift, data: CloseoutIn, *, driver_entered: bool = False) -> _Split:
     """Book each part of the cash by the kind of session that earned it (audit H4).
 
     Ride-hailing cash is never revenue here: the platform statement is the
@@ -516,6 +566,8 @@ def _split_collection(shift: Shift, data: CloseoutIn) -> _Split:
         else ([shift.planned_operation_type.kind] if shift.planned_operation_type else [])
     )
     has_rh = OperationKind.RIDE_HAILING in kinds
+    if driver_entered:
+        return _driver_entered_split(sessions, data)
     booked_sessions = [
         s for s in sessions if s.operation_type.kind is not OperationKind.RIDE_HAILING
     ]
@@ -655,6 +707,7 @@ def _book_expense(
     at: datetime,
     notes: str,
     source: RecordSource,
+    scope: ExpenseScope | None = None,
 ) -> Expense:
     expense = expenses._new(
         db,
@@ -664,6 +717,7 @@ def _book_expense(
             driver_id=shift.driver_id,
             shift_id=shift.id,
             category_id=category.id,
+            scope=scope,
             amount=amount,
             occurred_at=at,
             payment_method=PaymentMethod.CASH,
@@ -765,7 +819,15 @@ def submit(
         device_recorded_at=data.recorded_at,
         created_by_id=actor.id,
     )
-    split = _split_collection(shift, data)
+    day = closeout.service_date
+    period_locks.record_closeout(
+        db, actor=actor, vehicle_id=shift.vehicle_id, day=day, day_off=data.day_off
+    )
+    split = _split_collection(
+        shift,
+        data,
+        driver_entered=(shift.vehicle_id, day) in period_locks.DriverEnteredDays(db, day, day),
+    )
     closeout.ride_hailing_amount = split.ride_hailing
     entry = _book_collection(db, actor=actor, shift=shift, split=split, at=at, source=source)
     closeout.revenue_entry_id = entry.id if entry else None
@@ -802,6 +864,16 @@ def submit(
             **common,
         )
         closeout.maintenance_expense_id = upkeep.id
+    for position, item in enumerate(data.items):
+        extra = _book_expense(
+            db,
+            category=expenses.active_category(db, item.category_id),
+            amount=item.amount,
+            notes=item.notes or "من تقفيل الوردية",
+            scope=item.scope,
+            **common,
+        )
+        closeout.items.append(ShiftCloseoutItem(expense_id=extra.id, position=position))
     db.add(closeout)
     try:
         with db.begin_nested():
@@ -823,6 +895,8 @@ def submit(
             "toll": data.toll_amount,
             "maintenance": data.maintenance_amount,
             "maintenance_kind": data.maintenance_kind.value,
+            "items": [str(i.amount) for i in data.items],
+            "day_off": data.day_off,
         },
     )
     db.commit()
@@ -830,7 +904,7 @@ def submit(
 
 
 def void_closeout(
-    db: Session, *, actor: User, closeout_id: uuid.UUID, reason: str
+    db: Session, *, actor: User, closeout_id: uuid.UUID, reason: str, commit: bool = True
 ) -> ShiftCloseout:
     """Void a close-out and the finance records it created; the shift stays ended."""
     closeout = _locked(db, ShiftCloseout, closeout_id)
@@ -866,9 +940,7 @@ def void_closeout(
     ]
     costs = [
         x
-        for x in _live_versions(
-            db, Expense, {closeout.toll_expense_id, closeout.maintenance_expense_id}
-        ).values()
+        for x in _live_versions(db, Expense, set(_expense_ids(closeout))).values()
         if x.status is not RecordStatus.VOIDED
     ]
     # Voiding an approved record is an approver's act (security audit M3): cash:collect
@@ -907,7 +979,8 @@ def void_closeout(
         reason=reason,
         details={"closeout_id": closeout.id},
     )
-    db.commit()
+    if commit:
+        db.commit()
     return closeout
 
 

@@ -228,7 +228,15 @@ function Row({
           >
             {closeoutSummary(c)}
           </span>
-        ) : Number(row.outstanding) > 0 ? (
+        ) : canCollect && row.shift_id ? (
+          <Link
+            href={`/shifts/${row.shift_id}/closeout`}
+            className="text-[13px] font-semibold text-primary hover:underline"
+          >
+            تسجيل التقفيل نيابة عن السائق
+          </Link>
+        ) : null}
+        {!c && Number(row.outstanding) > 0 ? (
           <span className="text-[13px] font-semibold text-danger">
             متبقي من أيام سابقة {egp(row.outstanding)} ج.م
           </span>

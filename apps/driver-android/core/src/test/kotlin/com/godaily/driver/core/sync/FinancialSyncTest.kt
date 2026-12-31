@@ -1,6 +1,7 @@
 package com.godaily.driver.core.sync
 
 import com.godaily.driver.core.api.ApiError
+import com.godaily.driver.core.api.CloseoutItem
 import com.godaily.driver.core.api.CloseoutRequest
 import com.godaily.driver.core.api.FuelEntryRequest
 import java.io.IOException
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 
 class InMemoryFinancialQueue : FinancialQueue {
     val rows = linkedMapOf<String, QueuedEntry>()
@@ -71,7 +73,7 @@ class FakeSender : FinancialSender {
         record(request.clientEntryId, idempotencyKey)
 
     override suspend fun sendCloseout(shiftId: String, request: CloseoutRequest, idempotencyKey: String) =
-        record(request.clientEntryId, idempotencyKey)
+        SentCloseout(record(request.clientEntryId, idempotencyKey), request.items.indices.map { "exp-$it" })
 
     override suspend fun uploadReceipt(kind: EntryKind, serverId: String, image: ByteArray, idempotencyKey: String) {
         receiptKeys += idempotencyKey
@@ -96,6 +98,49 @@ class FinancialSyncTest {
         receiptPath = receipt,
         now = at,
     )
+
+    private fun closeoutWithPhotos() = QueuedEntry.closeout(
+        "shift-1",
+        CloseoutRequest(
+            endOdometerKm = 50_088,
+            collectionAmount = "900",
+            tollAmount = "0",
+            items = List(2) { CloseoutItem("cat", "SHARED_OPERATING", "50") },
+            clientEntryId = "c-1",
+        ),
+        title = "تقفيل الوردية",
+        receiptPath = null,
+        now = t0,
+        itemPhotos = mapOf(1 to "/p/1.jpg"),
+    )
+
+    @Test
+    fun `an extra expense's photo goes to its own record after the close-out`() = runTest {
+        val queue = InMemoryFinancialQueue()
+        val sender = FakeSender()
+        queue.add(closeoutWithPhotos())
+        assertEquals(mapOf(1 to "/p/1.jpg"), queue.all().single().itemPhotos())
+        val report = FinancialSync(sender, queue) { byteArrayOf(1) }.run()
+        assertEquals(FinancialReport(sent = 1, receipts = 1), report)
+        assertEquals(listOf(EntryKind.ITEM_RECEIPT to "srv-1/exp-1"), sender.receipts)
+        assertTrue(queue.outstanding().isEmpty())
+        assertTrue(closeout("c-2").itemPhotos().isEmpty())
+    }
+
+    @Test
+    fun `an item photo survives a lost connection and keeps its key`() = runTest {
+        val queue = InMemoryFinancialQueue()
+        val sender = FakeSender()
+        queue.add(closeoutWithPhotos())
+        sender.receiptFailure = offline()
+        assertThrows<ApiError.Network> { FinancialSync(sender, queue) { byteArrayOf(1) }.run() }
+        assertEquals(EntryState.SYNCED, queue.rows.getValue("c-1").state)
+        sender.receiptFailure = null
+        FinancialSync(sender, queue) { byteArrayOf(1) }.run()
+        assertEquals(1, sender.records.size)
+        assertEquals(1, sender.receipts.size)
+        assertEquals(1, sender.receiptKeys.toSet().size)
+    }
 
     private fun closeout(id: String) = QueuedEntry.closeout(
         "shift-1",

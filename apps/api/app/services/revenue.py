@@ -173,6 +173,7 @@ def _new(
     entry.vehicle = vehicle
     _validate(entry)
     db.add(entry)
+    fc.ensure_open(entry, creating=True)
     db.flush()
     return entry
 
@@ -450,16 +451,10 @@ def void(db: Session, *, actor: User, entry_id: uuid.UUID, reason: str) -> Reven
     return entry
 
 
-def correct(
-    db: Session,
-    *,
-    actor: User,
-    entry_id: uuid.UUID,
-    data: RevenueCorrection,
-    can_approve: bool,
+def _correct(
+    db: Session, *, actor: User, original: RevenueEntry, data: RevenueCorrection
 ) -> RevenueEntry:
-    """Replace an approved entry; its receipts move to the replacement."""
-    original = get(db, entry_id, lock=True)
+    """Replace an approved entry; its receipts move to the replacement (caller commits)."""
     _ensure_manual(original)
     fc.ensure_correctable(original)
     if data.kind is RevenueKind.RIDE_HAILING:
@@ -485,6 +480,19 @@ def correct(
         changes=audit.diff(audit.snapshot(original, AUDITED), audit.snapshot(replacement, AUDITED)),
         details={"corrects_id": original.id, "moved_receipts": [r.id for r in receipts]},
     )
+    return replacement
+
+
+def correct(
+    db: Session,
+    *,
+    actor: User,
+    entry_id: uuid.UUID,
+    data: RevenueCorrection,
+    can_approve: bool,
+) -> RevenueEntry:
+    original = get(db, entry_id, lock=True)
+    replacement = _correct(db, actor=actor, original=original, data=data)
     if data.approve_now and can_approve:
         _approve(db, replacement, actor, note="اعتماد التصحيح")
     db.commit()

@@ -15,6 +15,7 @@ from app.core.time import local_today
 from app.models.finance import (
     Expense,
     ExpenseGroup,
+    ExpenseScope,
     FuelCategory,
     FuelTransaction,
     FuelType,
@@ -39,6 +40,7 @@ from app.services.common import apply_changes, paginate
 
 ENTITY = "maintenance_record"
 AUDITED = (
+    "scope",
     "vehicle_id",
     "type_id",
     "performed_on",
@@ -328,6 +330,13 @@ def _targets(
         values["next_due_on"] = values["performed_on"] + timedelta(days=interval_days)
 
 
+def _values(data: RecordFields) -> dict[str, Any]:
+    values = data.model_dump(include=set(AUDITED))
+    if values.get("scope") is None:  # not given: keep the default or current one
+        values.pop("scope", None)
+    return values
+
+
 def _new(
     db: Session, *, actor: User, data: RecordFields, corrects: MaintenanceRecord | None = None
 ) -> MaintenanceRecord:
@@ -337,7 +346,7 @@ def _new(
     mtype = db.get(MaintenanceType, data.type_id)
     if mtype is None or not mtype.is_active:
         raise field_error("type_id", "نوع الصيانة غير موجود أو غير مفعل")
-    values = data.model_dump(include=set(AUDITED))
+    values = _values(data)
     _targets(db, vehicle.id, mtype, values)
     record = MaintenanceRecord(
         **values,
@@ -347,8 +356,18 @@ def _new(
     )
     record.vehicle = vehicle
     record.type = mtype
+    if data.scope is None:
+        # An oil change is a running cost; other services are the owner's.
+        record.scope = (
+            corrects.scope
+            if corrects
+            else ExpenseScope.SHARED_OPERATING
+            if mtype.code == "ENGINE_OIL_CHANGE"
+            else ExpenseScope.OWNER_MAINTENANCE
+        )
     _validate(db, record)
     db.add(record)
+    fc.ensure_open(record, creating=True)
     db.flush()
     return record
 
@@ -395,7 +414,7 @@ def update(
         if mtype is None:
             raise field_error("type_id", "نوع الصيانة غير موجود")
         record.type = mtype
-    values = data.model_dump(include=set(AUDITED))
+    values = _values(data)
     _targets(db, record.vehicle_id, record.type, values)
     changes = apply_changes(record, values, AUDITED)
     _validate(db, record)

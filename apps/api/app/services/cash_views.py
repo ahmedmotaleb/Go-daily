@@ -12,8 +12,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.time import local_day_bounds_utc, local_today, to_local_date
-from app.models.cash import CashCollection, DriverDayOff, ShiftCloseout
+from app.models.cash import CashCollection, DriverDayOff, ShiftCloseout, ShiftCloseoutItem
 from app.models.driver import Driver
+from app.models.finance import Expense
+from app.models.profit import DayLogStatus, DayStatus, VehicleDayLog
 from app.models.shift import Shift, ShiftStatus
 from app.schemas.cash import (
     AccountDay,
@@ -24,7 +26,11 @@ from app.schemas.cash import (
     CloseoutOut,
     CollectionOut,
     DayOffOut,
+    ReturnedOut,
+    SentItemOut,
+    SentOut,
 )
+from app.schemas.profit import CloseoutCategoryOut
 from app.schemas.shift import PersonRef, VehicleRef
 from app.services import cash, day_offs
 from app.services import finance_common as fc
@@ -127,6 +133,8 @@ def closeout_out(
                 unit=ln.unit,
                 amount=ln.amount,
                 record_status=ln.record_status,
+                expense_id=ln.expense_id,
+                scope=ln.scope,
                 deducted=ln.deducted,
             )
             for ln in figures.lines
@@ -275,7 +283,76 @@ def account(db: Session, driver_id: uuid.UUID, days: int = 14) -> CashAccountOut
         days=items,
         today_day_off=day_off_out(today_offs[0]) if today_offs else None,
         today_closeout=today_closeout,
+        returned=returned_closeouts(db, driver_id),
     )
+
+
+def _sent(db: Session, c: ShiftCloseout, *, day_off: bool) -> SentOut:
+    lines = db.scalars(
+        select(Expense)
+        .join(ShiftCloseoutItem, ShiftCloseoutItem.expense_id == Expense.id)
+        .where(ShiftCloseoutItem.closeout_id == c.id)
+        .order_by(ShiftCloseoutItem.position)
+    ).all()
+    return SentOut(
+        collection_amount=c.collection_amount,
+        ride_hailing_amount=c.ride_hailing_amount,
+        gas_quantity=c.gas_quantity,
+        gas_amount=c.gas_amount,
+        gasoline_quantity=c.gasoline_quantity,
+        gasoline_amount=c.gasoline_amount,
+        toll_amount=c.toll_amount,
+        maintenance_kind=c.maintenance_kind,
+        maintenance_amount=c.maintenance_amount,
+        maintenance_note=c.maintenance_note,
+        items=[
+            SentItemOut(
+                category=CloseoutCategoryOut(
+                    id=x.category.id,
+                    code=x.category.code,
+                    name=x.category.name_ar,
+                    default_scope=x.category.default_scope,
+                ),
+                scope=x.scope,
+                amount=x.amount,
+                notes=x.notes,
+            )
+            for x in lines
+        ],
+        day_off=day_off,
+    )
+
+
+def returned_closeouts(db: Session, driver_id: uuid.UUID) -> list[ReturnedOut]:
+    """Close-outs voided by a day review and not sent again yet, newest per shift."""
+    live = select(ShiftCloseout.shift_id).where(ShiftCloseout.voided_at.is_(None))
+    out: dict[uuid.UUID, ReturnedOut] = {}
+    for c, log in db.execute(
+        select(ShiftCloseout, VehicleDayLog)
+        .join(
+            VehicleDayLog,
+            (VehicleDayLog.vehicle_id == ShiftCloseout.vehicle_id)
+            & (VehicleDayLog.service_date == ShiftCloseout.service_date),
+        )
+        .where(
+            ShiftCloseout.driver_id == driver_id,
+            ShiftCloseout.shift_id.not_in(live),
+            VehicleDayLog.status != DayLogStatus.APPROVED,
+        )
+        .order_by(ShiftCloseout.service_date, ShiftCloseout.submitted_at)
+    ).all():
+        out[c.shift_id] = ReturnedOut(
+            shift_id=c.shift_id,
+            day=c.service_date,
+            vehicle_id=log.vehicle_id,
+            vehicle=log.vehicle.internal_code,
+            plate_number=log.vehicle.plate_number,
+            end_odometer_km=c.end_odometer_km,
+            asks_ride_hailing=c.ride_hailing_amount is not None,
+            reason=c.void_reason or "",
+            sent=_sent(db, c, day_off=log.day_status is DayStatus.DAY_OFF),
+        )
+    return list(out.values())
 
 
 __all__ = ["account", "board", "closeout_detail", "closeout_out", "collection_out", "day_off_out"]

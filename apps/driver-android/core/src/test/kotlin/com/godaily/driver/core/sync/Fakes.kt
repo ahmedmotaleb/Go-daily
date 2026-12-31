@@ -4,6 +4,7 @@ import com.godaily.driver.core.api.ApiError
 import com.godaily.driver.core.api.CashAccount
 import com.godaily.driver.core.api.ChangePasswordRequest
 import com.godaily.driver.core.api.Closeout
+import com.godaily.driver.core.api.CloseoutOptions
 import com.godaily.driver.core.api.CloseoutRequest
 import com.godaily.driver.core.api.DayOff
 import com.godaily.driver.core.api.DayOffRequest
@@ -196,6 +197,14 @@ class FakeDriverApi : DriverApi {
         error("unused")
     override suspend fun uploadCloseoutReceipt(
         closeoutId: String,
+        image: ByteArray,
+        idempotencyKey: String,
+        contentType: String,
+    ): PhotoUpload = error("unused")
+    override suspend fun closeoutOptions(vehicleId: String, day: String?): CloseoutOptions = error("unused")
+    override suspend fun uploadCloseoutItemReceipt(
+        closeoutId: String,
+        expenseId: String,
         image: ByteArray,
         idempotencyKey: String,
         contentType: String,

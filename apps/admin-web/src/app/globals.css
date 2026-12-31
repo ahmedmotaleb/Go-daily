@@ -46,3 +46,48 @@
       0 0 0 4px rgb(181 227 61 / 0.35);
   }
 }
+
+/* Printed reports: the page only, without the shell, and tables in full. */
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 12mm;
+  }
+  aside,
+  nav {
+    display: none !important;
+  }
+  main {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+  section {
+    box-shadow: none !important;
+  }
+  .overflow-x-auto {
+    overflow: visible !important;
+  }
+  body,
+  main,
+  body > div {
+    background: #fff !important;
+  }
+  /* The widest report has 14 columns: every one must fit on the page. */
+  table {
+    min-width: 0 !important;
+    width: 100% !important;
+  }
+  th,
+  td,
+  td * {
+    font-size: 8.5px !important;
+    line-height: 1.4 !important;
+  }
+  th,
+  td {
+    padding: 4px 3px !important;
+  }
+  tr {
+    break-inside: avoid;
+  }
+}

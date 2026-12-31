@@ -226,6 +226,14 @@ class ExpenseGroup(StrEnum):
     OTHER = "OTHER"
 
 
+class ExpenseScope(StrEnum):
+    """Who bears an expense on a profit-share vehicle."""
+
+    SHARED_OPERATING = "SHARED_OPERATING"  # before the driver/company split
+    OWNER_MAINTENANCE = "OWNER_MAINTENANCE"  # from the company's share only
+    DRIVER_ONLY = "DRIVER_ONLY"  # fines and accidents: from the driver's share only
+
+
 class ExpenseCategory(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "expense_categories"
 
@@ -233,6 +241,12 @@ class ExpenseCategory(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     name_ar: Mapped[str] = mapped_column(String(80))
     pnl_group: Mapped[ExpenseGroup] = mapped_column(
         enum_column_type(ExpenseGroup, "expense_group"), default=ExpenseGroup.OPERATING
+    )
+    # Proposed for a new expense; the scope on the expense itself is what counts.
+    default_scope: Mapped[ExpenseScope] = mapped_column(
+        enum_column_type(ExpenseScope, "expense_scope"),
+        default=ExpenseScope.SHARED_OPERATING,
+        server_default="SHARED_OPERATING",
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
     sort_order: Mapped[int] = mapped_column(SmallInteger, default=0, server_default=text("0"))
@@ -246,6 +260,11 @@ class Expense(UUIDPrimaryKeyMixin, TimestampMixin, ReviewMixin, Base):
     shift_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("shifts.id"))
     session_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("operation_sessions.id"))
     category_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("expense_categories.id"))
+    scope: Mapped[ExpenseScope] = mapped_column(
+        enum_column_type(ExpenseScope, "expense_scope"),
+        default=ExpenseScope.SHARED_OPERATING,
+        server_default="SHARED_OPERATING",
+    )
     amount: Mapped[Decimal]
     occurred_at: Mapped[datetime]
     vendor: Mapped[str | None] = mapped_column(String(150))
@@ -265,6 +284,9 @@ class Expense(UUIDPrimaryKeyMixin, TimestampMixin, ReviewMixin, Base):
 
     __table_args__ = (
         CheckConstraint("amount > 0", name="amount_positive"),
+        CheckConstraint(
+            "scope <> 'DRIVER_ONLY' OR driver_id IS NOT NULL", name="charge_has_driver"
+        ),
         Index("ix_expenses_vehicle", "vehicle_id", "occurred_at"),
         Index("ix_expenses_status", "status"),
     )
@@ -534,6 +556,8 @@ class LedgerSource(StrEnum):
     FUEL = "FUEL"
     REVENUE_RECEIPT = "REVENUE_RECEIPT"
     CASH_COLLECTION = "CASH_COLLECTION"
+    WEEKLY_CLOSE = "WEEKLY_CLOSE"  # the driver's share of a profit-share week
+    DRIVER_CHARGE = "DRIVER_CHARGE"  # that week's fines and accidents
 
 
 class DriverLedgerEntry(UUIDPrimaryKeyMixin, Base):

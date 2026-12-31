@@ -15,6 +15,7 @@ from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, model_v
 
 from app.models.finance import (
     ExpenseGroup,
+    ExpenseScope,
     FuelCategory,
     LedgerEntryType,
     LedgerSource,
@@ -231,6 +232,7 @@ class ExpenseCategoryOut(ORMModel):
     code: str
     name_ar: str
     pnl_group: ExpenseGroup
+    default_scope: ExpenseScope
     is_active: bool
     sort_order: int
 
@@ -239,12 +241,14 @@ class ExpenseCategoryCreate(StrictInput):
     code: Code
     name_ar: NameAr
     pnl_group: ExpenseGroup = ExpenseGroup.OPERATING
+    default_scope: ExpenseScope = ExpenseScope.SHARED_OPERATING
     sort_order: int = Field(default=0, ge=0, le=999)
 
 
 class ExpenseCategoryUpdate(StrictInput):
     name_ar: NameAr | None = None
     pnl_group: ExpenseGroup | None = None
+    default_scope: ExpenseScope | None = None
     is_active: bool | None = None
     sort_order: int | None = Field(default=None, ge=0, le=999)
 
@@ -255,6 +259,8 @@ class ExpenseCreate(StrictInput):
     shift_id: uuid.UUID | None = None
     session_id: uuid.UUID | None = None
     category_id: uuid.UUID
+    # Who bears it on a profit-share vehicle; the category's default if absent.
+    scope: ExpenseScope | None = None
     amount: Money
     occurred_at: AwareDatetime
     vendor: ShortText | None = None
@@ -273,6 +279,7 @@ class ExpenseUpdate(StrictInput):
     shift_id: uuid.UUID | None = None
     session_id: uuid.UUID | None = None
     category_id: uuid.UUID | None = None
+    scope: ExpenseScope | None = None
     amount: Money | None = None
     occurred_at: AwareDatetime | None = None
     vendor: ShortText | None = None
@@ -288,6 +295,7 @@ class ExpenseOut(ReviewOut):
     shift_id: uuid.UUID | None
     session_id: uuid.UUID | None
     category: ExpenseCategoryOut
+    scope: ExpenseScope
     amount: Decimal
     occurred_at: datetime
     vendor: str | None

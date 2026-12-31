@@ -10,6 +10,7 @@ dependencies = [
     "cryptography>=43",
     "email-validator>=2.1",
     "fastapi>=0.115",
+    "openpyxl>=3.1.5",
     "psycopg[binary]>=3.2",
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
@@ -29,6 +30,7 @@ dev = [
     "pytest-cov>=5",
     "pyyaml>=6",
     "ruff>=0.6",
+    "types-openpyxl>=3.1.5.20261230",
     "types-pyyaml>=6",
 ]
 

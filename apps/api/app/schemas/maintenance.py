@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, model_validator
 
+from app.models.finance import ExpenseScope
 from app.schemas.common import ORMModel, StrictInput
 from app.schemas.finance import (
     Code,
@@ -88,6 +89,8 @@ class RecordFields(StrictInput):
     vehicle_id: uuid.UUID
     type_id: uuid.UUID
     performed_on: date
+    # Shared running cost or the owner's; the type's usual one if absent.
+    scope: Literal[ExpenseScope.SHARED_OPERATING, ExpenseScope.OWNER_MAINTENANCE] | None = None
     odometer_km: int | None = Field(default=None, ge=0, le=5_000_000)
     vendor: ShortText | None = None
     parts_cost: MoneyOrZero = Decimal("0")
@@ -129,6 +132,7 @@ class RecordOut(ReviewOut):
     vehicle: Ref
     type: MaintenanceTypeOut
     performed_on: date
+    scope: ExpenseScope
     odometer_km: int | None
     vendor: str | None
     parts_cost: Decimal

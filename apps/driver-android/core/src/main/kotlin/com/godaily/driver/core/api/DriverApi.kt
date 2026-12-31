@@ -75,6 +75,18 @@ interface DriverApi {
         contentType: String = "image/jpeg",
     ): PhotoUpload
 
+    /** Extra expenses and rules for this vehicle on this day (YYYY-MM-DD; today when null). */
+    suspend fun closeoutOptions(vehicleId: String, day: String? = null): CloseoutOptions
+
+    /** Photo of one extra expense of a close-out. */
+    suspend fun uploadCloseoutItemReceipt(
+        closeoutId: String,
+        expenseId: String,
+        image: ByteArray,
+        idempotencyKey: String,
+        contentType: String = "image/jpeg",
+    ): PhotoUpload
+
     suspend fun account(): CashAccount
 }
 

@@ -12,6 +12,7 @@ export const NOTICES = {
   vehicle_activated: "تم تفعيل المركبة.",
   vehicle_deactivated: "تم إيقاف المركبة.",
   start: "بدأت الوردية.",
+  closed_out: "تم تسجيل التقفيل نيابة عن السائق.",
   end: "انتهت الوردية وتم تحديث قراءة عداد المركبة.",
   cancel: "تم إلغاء الوردية.",
   odometer_correction: "تم تصحيح قراءات العداد وتسجيل السبب.",

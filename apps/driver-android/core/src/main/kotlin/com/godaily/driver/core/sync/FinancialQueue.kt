@@ -7,8 +7,19 @@ import com.godaily.driver.core.api.FuelEntryRequest
 import com.godaily.driver.core.api.GoDailyJson
 import java.time.Instant
 import java.util.UUID
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 
-enum class EntryKind { FUEL, CLOSEOUT }
+enum class EntryKind {
+    FUEL,
+    CLOSEOUT,
+
+    /** Photo of one extra expense of a close-out the server has already accepted. */
+    ITEM_RECEIPT,
+}
 
 enum class EntryState {
     /** Saved on the phone, not yet accepted by the server. */
@@ -75,17 +86,59 @@ data class QueuedEntry(
             title: String,
             receiptPath: String?,
             now: Instant,
-        ): QueuedEntry = QueuedEntry(
-            clientId = requireNotNull(request.clientEntryId) { "clientEntryId is required" },
-            kind = EntryKind.CLOSEOUT,
-            shiftId = shiftId,
-            payload = GoDailyJson.encodeToString(CloseoutRequest.serializer(), request),
-            createdAt = now,
-            title = title,
-            receiptPath = receiptPath,
-        )
+            /** Item position → saved photo. Kept beside the request, never sent. */
+            itemPhotos: Map<Int, String> = emptyMap(),
+        ): QueuedEntry {
+            val body = GoDailyJson.encodeToJsonElement(CloseoutRequest.serializer(), request).jsonObject
+            val photos = GoDailyJson.encodeToJsonElement(ItemPhotos.serializer(), ItemPhotos(itemPhotos)).jsonObject
+            return QueuedEntry(
+                clientId = requireNotNull(request.clientEntryId) { "clientEntryId is required" },
+                kind = EntryKind.CLOSEOUT,
+                shiftId = shiftId,
+                payload = JsonObject(if (itemPhotos.isEmpty()) body else body + photos).toString(),
+                createdAt = now,
+                title = title,
+                receiptPath = receiptPath,
+            )
+        }
+
+        /**
+         * The photo of item [position] of an accepted close-out. Its id is
+         * derived from the close-out's, so adding it again changes nothing.
+         */
+        fun itemReceipt(closeout: QueuedEntry, sent: SentCloseout, position: Int, path: String): QueuedEntry {
+            val expenseId = sent.itemExpenseIds.getOrNull(position)
+            return QueuedEntry(
+                clientId = UUID.nameUUIDFromBytes("item:${closeout.clientId}:$position".toByteArray(Charsets.UTF_8))
+                    .toString(),
+                kind = EntryKind.ITEM_RECEIPT,
+                shiftId = closeout.shiftId,
+                payload = "{}",
+                createdAt = closeout.createdAt,
+                title = "صورة مصروف ${position + 1} — ${closeout.title}",
+                state = EntryState.SYNCED,
+                serverId = "${sent.id}/${expenseId.orEmpty()}",
+                lastError = if (expenseId == null) "تعذر ربط الصورة بالمصروف — سلّم الإيصال للمكتب" else null,
+                receiptPath = path,
+                receiptDone = expenseId == null,
+            )
+        }
     }
 }
+
+@Serializable
+private data class ItemPhotos(@SerialName("_item_photos") val photos: Map<Int, String> = emptyMap())
+
+/** Photos of a queued close-out's extra expenses: item position → file. */
+fun QueuedEntry.itemPhotos(): Map<Int, String> =
+    if (kind == EntryKind.CLOSEOUT) {
+        GoDailyJson.decodeFromString(ItemPhotos.serializer(), payload).photos
+    } else {
+        emptyMap()
+    }
+
+/** What the server recorded: the close-out and its extra expenses, in the order sent. */
+data class SentCloseout(val id: String, val itemExpenseIds: List<String> = emptyList())
 
 /** Durable store of [QueuedEntry] (SQLite on Android). */
 interface FinancialQueue {
@@ -119,7 +172,7 @@ interface FinancialQueue {
 interface FinancialSender {
     suspend fun sendFuel(request: FuelEntryRequest, idempotencyKey: String): String
 
-    suspend fun sendCloseout(shiftId: String, request: CloseoutRequest, idempotencyKey: String): String
+    suspend fun sendCloseout(shiftId: String, request: CloseoutRequest, idempotencyKey: String): SentCloseout
 
     suspend fun uploadReceipt(kind: EntryKind, serverId: String, image: ByteArray, idempotencyKey: String)
 }
@@ -128,13 +181,25 @@ class ApiFinancialSender(private val api: DriverApi) : FinancialSender {
     override suspend fun sendFuel(request: FuelEntryRequest, idempotencyKey: String): String =
         api.recordFuel(request, idempotencyKey).id
 
-    override suspend fun sendCloseout(shiftId: String, request: CloseoutRequest, idempotencyKey: String): String =
-        api.submitCloseout(shiftId, request, idempotencyKey).id
+    override suspend fun sendCloseout(
+        shiftId: String,
+        request: CloseoutRequest,
+        idempotencyKey: String,
+    ): SentCloseout {
+        val closeout = api.submitCloseout(shiftId, request, idempotencyKey)
+        return SentCloseout(closeout.id, closeout.lines.filter { it.key == "item" }.mapNotNull { it.expenseId })
+    }
 
     override suspend fun uploadReceipt(kind: EntryKind, serverId: String, image: ByteArray, idempotencyKey: String) {
         when (kind) {
             EntryKind.FUEL -> api.uploadFuelReceipt(serverId, image, idempotencyKey)
             EntryKind.CLOSEOUT -> api.uploadCloseoutReceipt(serverId, image, idempotencyKey)
+            EntryKind.ITEM_RECEIPT -> api.uploadCloseoutItemReceipt(
+                serverId.substringBefore('/'),
+                serverId.substringAfter('/'),
+                image,
+                idempotencyKey,
+            )
         }
     }
 }
@@ -157,11 +222,18 @@ class FinancialSync(
         var sent = 0
         var failed = 0
         var uploaded = 0
-        for (entry in queue.outstanding()) {
+        val waiting = ArrayDeque(queue.outstanding())
+        while (waiting.isNotEmpty()) {
+            val entry = waiting.removeFirst()
             var serverId = entry.serverId
             if (entry.state == EntryState.PENDING) {
                 serverId = try {
-                    send(entry)
+                    val (id, itemReceipts) = send(entry)
+                    // Saved before the close-out is marked sent: if the app stops
+                    // in between, it is resent under the same key and nothing doubles.
+                    itemReceipts.forEach { queue.add(it) }
+                    waiting += itemReceipts.filter { !it.receiptDone }
+                    id
                 } catch (e: ApiError.Rejected) {
                     queue.markFailed(entry.clientId, e.message ?: e.code)
                     failed++
@@ -181,16 +253,21 @@ class FinancialSync(
         return FinancialReport(sent, failed, uploaded)
     }
 
-    private suspend fun send(entry: QueuedEntry): String = when (entry.kind) {
+    /** The server's id, and the item photos that can now be uploaded. */
+    private suspend fun send(entry: QueuedEntry): Pair<String, List<QueuedEntry>> = when (entry.kind) {
         EntryKind.FUEL -> sender.sendFuel(
             GoDailyJson.decodeFromString(FuelEntryRequest.serializer(), entry.payload),
             entry.clientId,
-        )
-        EntryKind.CLOSEOUT -> sender.sendCloseout(
-            entry.shiftId,
-            GoDailyJson.decodeFromString(CloseoutRequest.serializer(), entry.payload),
-            entry.clientId,
-        )
+        ) to emptyList()
+        EntryKind.CLOSEOUT -> {
+            val sent = sender.sendCloseout(
+                entry.shiftId,
+                GoDailyJson.decodeFromString(CloseoutRequest.serializer(), entry.payload),
+                entry.clientId,
+            )
+            sent.id to entry.itemPhotos().map { (i, path) -> QueuedEntry.itemReceipt(entry, sent, i, path) }
+        }
+        EntryKind.ITEM_RECEIPT -> error("item photos are stored already accepted")
     }
 
     private suspend fun uploadReceipt(entry: QueuedEntry, serverId: String, path: String): Boolean {

@@ -109,6 +109,9 @@ class ShiftCloseout(UUIDPrimaryKeyMixin, Base):
 
     driver: Mapped[Driver] = relationship(lazy="joined")
     vehicle: Mapped[Vehicle] = relationship(lazy="joined")
+    items: Mapped[list[ShiftCloseoutItem]] = relationship(
+        lazy="selectin", order_by="ShiftCloseoutItem.position"
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -155,6 +158,18 @@ class ShiftCloseout(UUIDPrimaryKeyMixin, Base):
     )
 
 
+class ShiftCloseoutItem(UUIDPrimaryKeyMixin, Base):
+    """An extra expense line of a close-out. The money is on the expense itself."""
+
+    __tablename__ = "shift_closeout_items"
+
+    closeout_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("shift_closeouts.id"))
+    expense_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("expenses.id"), unique=True)
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+
+    __table_args__ = (Index("ix_shift_closeout_items_closeout", "closeout_id"),)
+
+
 class CashCollection(UUIDPrimaryKeyMixin, Base):
     """Cash a manager actually received from a driver. Voided, never edited."""
 
@@ -182,4 +197,10 @@ class CashCollection(UUIDPrimaryKeyMixin, Base):
     )
 
 
-__all__ = ["CashCollection", "DriverDayOff", "MaintenanceKind", "ShiftCloseout"]
+__all__ = [
+    "CashCollection",
+    "DriverDayOff",
+    "MaintenanceKind",
+    "ShiftCloseout",
+    "ShiftCloseoutItem",
+]

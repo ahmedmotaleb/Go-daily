@@ -7,6 +7,7 @@ import com.godaily.driver.core.sync.EntryKind
 import com.godaily.driver.core.sync.EntryState
 import com.godaily.driver.core.sync.FinancialQueue
 import com.godaily.driver.core.sync.QueuedEntry
+import com.godaily.driver.core.sync.itemPhotos
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +80,10 @@ class SqliteFinancialQueue(private val database: QueueDatabase) : FinancialQueue
 
     override suspend fun remove(clientId: String) = withContext(Dispatchers.IO) {
         receiptPath(clientId)?.let { File(it).delete() }
+        // Once accepted, the photos of its expenses belong to their own entries.
+        query("SELECT * FROM entries WHERE client_id = ?", clientId)
+            .filter { it.state != EntryState.SYNCED }
+            .forEach { entry -> entry.itemPhotos().values.forEach { File(it).delete() } }
         db.delete("entries", "client_id = ?", arrayOf(clientId))
         Unit
     }

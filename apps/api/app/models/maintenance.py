@@ -26,8 +26,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, Quantity, TimestampMixin, UUIDPrimaryKeyMixin
-from app.models.finance import FuelType, ReviewMixin
+from app.models.base import Base, Quantity, TimestampMixin, UUIDPrimaryKeyMixin, enum_column_type
+from app.models.finance import ExpenseScope, FuelType, ReviewMixin
 from app.models.fleet import Vehicle
 
 
@@ -87,6 +87,12 @@ class MaintenanceRecord(UUIDPrimaryKeyMixin, TimestampMixin, ReviewMixin, Base):
     vehicle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("vehicles.id"))
     type_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("maintenance_types.id"))
     performed_on: Mapped[date]
+    # Never DRIVER_ONLY: a service record has no driver to charge.
+    scope: Mapped[ExpenseScope] = mapped_column(
+        enum_column_type(ExpenseScope, "expense_scope"),
+        default=ExpenseScope.OWNER_MAINTENANCE,
+        server_default="OWNER_MAINTENANCE",
+    )
     odometer_km: Mapped[int | None] = mapped_column(Integer)
     vendor: Mapped[str | None] = mapped_column(String(150))
     parts_cost: Mapped[Decimal] = mapped_column(default=Decimal("0"), server_default="0")
@@ -118,6 +124,7 @@ class MaintenanceRecord(UUIDPrimaryKeyMixin, TimestampMixin, ReviewMixin, Base):
             "parts_cost >= 0 AND labor_cost >= 0 AND other_cost >= 0", name="costs_non_negative"
         ),
         CheckConstraint("odometer_km IS NULL OR odometer_km >= 0", name="odometer_non_negative"),
+        CheckConstraint("scope <> 'DRIVER_ONLY'", name="scope_not_driver"),
         CheckConstraint(
             "consumable_quantity IS NULL OR consumable_quantity > 0",
             name="consumable_quantity_positive",
